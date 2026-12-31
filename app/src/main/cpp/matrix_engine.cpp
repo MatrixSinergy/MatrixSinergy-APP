@@ -2,14 +2,19 @@
 #include "think_parser.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -34,6 +39,10 @@ namespace matrix {
 
 #ifdef MATRIX_WITH_LLAMA
 namespace {
+
+std::string g_active_cpu_tag = "cpu_default";
+std::atomic<uint64_t> g_repack_load_gen{0};
+std::vector<std::string> g_active_mrpk_paths; // protegido por MatrixEngine::mutex_
 
 bool isInterestingLlamaInfo(const char* text) {
     if (!text) return false;
@@ -99,6 +108,186 @@ ProcMemMb readProcMemMb() {
     }
     std::fclose(f);
     return m;
+}
+
+std::string sanitizeTag(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            out.push_back(c);
+        } else {
+            out.push_back('_');
+        }
+    }
+    return out.empty() ? "cpu" : out;
+}
+
+std::string resolveRepackCacheDir() {
+    if (const char* env_dir = std::getenv("MATRIX_REPACK_CACHE_DIR")) {
+        if (env_dir[0] != '\0') {
+            ::mkdir(env_dir, 0755);
+            if (::access(env_dir, W_OK | X_OK) == 0) {
+                return std::string(env_dir);
+            }
+        }
+    }
+#ifdef __ANDROID__
+    char pkg[128] = {0};
+    if (FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
+        const size_t n = std::fread(pkg, 1, sizeof(pkg) - 1, f);
+        std::fclose(f);
+        if (n > 0) {
+            pkg[n] = '\0';
+            const std::string pkg_s(pkg);
+            const std::string candidates[2] = {
+                "/data/user/0/" + pkg_s + "/cache/matrix_repack",
+                "/data/data/" + pkg_s + "/cache/matrix_repack",
+            };
+            for (const auto& dir : candidates) {
+                ::mkdir(dir.c_str(), 0755);
+                if (::access(dir.c_str(), W_OK | X_OK) == 0) {
+                    return dir;
+                }
+            }
+        }
+    }
+#endif
+    return "";
+}
+
+uint64_t fnv1aUpdate(uint64_t h, const uint8_t* data, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint64_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// Clave estandar para cualquier GGUF sin inspeccionar tensores ni metadatos por modelo.
+std::string buildRepackCacheKey(int fd, uint64_t data_offset, uint64_t data_size) {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1aUpdate(h, reinterpret_cast<const uint8_t*>(&data_size), sizeof(data_size));
+
+    constexpr size_t kSample = 65536;
+    std::vector<uint8_t> buf(kSample);
+
+    const size_t head_n = static_cast<size_t>(std::min<uint64_t>(kSample, data_size));
+    if (head_n > 0) {
+        const ssize_t r = ::pread(fd, buf.data(), head_n, static_cast<off_t>(data_offset));
+        if (r > 0) {
+            h = fnv1aUpdate(h, buf.data(), static_cast<size_t>(r));
+        }
+    }
+    if (data_size > kSample) {
+        const uint64_t tail_off = data_offset + data_size - kSample;
+        const ssize_t r = ::pread(fd, buf.data(), kSample, static_cast<off_t>(tail_off));
+        if (r > 0) {
+            h = fnv1aUpdate(h, buf.data(), static_cast<size_t>(r));
+        }
+    }
+
+    char out[256];
+    std::snprintf(out, sizeof(out), "v1_%s_%" PRIu64 "_%016" PRIx64,
+                  g_active_cpu_tag.c_str(), data_size, h);
+    return std::string(out);
+}
+
+uint64_t readFreeDiskBytes(const std::string& dir) {
+    struct statvfs sv{};
+    if (::statvfs(dir.c_str(), &sv) != 0) return 0;
+    return static_cast<uint64_t>(sv.f_bavail) * static_cast<uint64_t>(sv.f_frsize);
+}
+
+bool endsWith(const std::string& s, const char* suffix) {
+    const size_t n = std::strlen(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+void cleanupRepackTmpFiles(const std::string& dir, const std::string& key) {
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return;
+    const std::string prefix = key + "_";
+    while (struct dirent* ent = ::readdir(d)) {
+        const std::string name = ent->d_name;
+        if (name.rfind(prefix, 0) == 0 && endsWith(name, ".mrpk.tmp")) {
+            const std::string full = dir + "/" + name;
+            ::unlink(full.c_str());
+        }
+    }
+    ::closedir(d);
+}
+
+std::vector<std::string> commitAndListMrpk(const std::string& dir, const std::string& key, bool write_ok) {
+    std::vector<std::string> active;
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return active;
+
+    const std::string prefix = key + "_";
+    std::vector<std::string> tmps;
+    std::vector<std::string> finals;
+    while (struct dirent* ent = ::readdir(d)) {
+        const std::string name = ent->d_name;
+        if (name.rfind(prefix, 0) != 0) continue;
+        if (endsWith(name, ".mrpk.tmp")) {
+            tmps.push_back(dir + "/" + name);
+        } else if (endsWith(name, ".mrpk")) {
+            finals.push_back(dir + "/" + name);
+        }
+    }
+    ::closedir(d);
+
+    if (write_ok) {
+        for (const auto& tmp : tmps) {
+            const std::string fin = tmp.substr(0, tmp.size() - 4); // quita ".tmp"
+            int fd = ::open(tmp.c_str(), O_RDONLY);
+            if (fd >= 0) {
+                ::fsync(fd);
+                ::close(fd);
+            }
+            if (::rename(tmp.c_str(), fin.c_str()) == 0) {
+                finals.push_back(fin);
+            } else {
+                ::unlink(tmp.c_str());
+            }
+        }
+        if (!finals.empty()) {
+            const std::string ok_tmp = dir + "/" + key + ".ok.tmp";
+            const std::string ok_fin = dir + "/" + key + ".ok";
+            int fd = ::open(ok_tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) {
+                const char marker[] = "OK\n";
+                (void)::write(fd, marker, sizeof(marker) - 1);
+                ::fsync(fd);
+                ::close(fd);
+                ::rename(ok_tmp.c_str(), ok_fin.c_str());
+            }
+        }
+    } else {
+        for (const auto& tmp : tmps) {
+            ::unlink(tmp.c_str());
+        }
+    }
+
+    active = std::move(finals);
+    return active;
+}
+
+void adviseDontNeedFiles(const std::vector<std::string>& paths) {
+#ifdef POSIX_FADV_DONTNEED
+    for (const auto& path : paths) {
+        int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) continue;
+        struct stat st{};
+        if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+            ::posix_fadvise(fd, 0, st.st_size, POSIX_FADV_DONTNEED);
+        }
+        ::close(fd);
+    }
+#else
+    (void)paths;
+#endif
 }
 
 // Prueba aislada en subproceso hijo (fork) con timeout de 4s para verificar si el driver Vulkan
@@ -182,7 +371,7 @@ bool g_llama_progress_cb(float progress, void* user_data) {
     auto* b = static_cast<LoadProgressBridge*>(user_data);
     if (!b) return true;
     if (b->cancel_flag && b->cancel_flag->load(std::memory_order_acquire)) {
-        return false; // Aborta la carga inmediatamente si el usuario cancelo
+        return false;
     }
     if (b->cb && *b->cb && (progress - b->last_reported >= 0.02f || progress >= 0.99f)) {
         b->last_reported = progress;
@@ -207,7 +396,6 @@ std::string formatConversationPrompt(
     const char* tmpl = llama_model_chat_template(model, nullptr);
     std::string sys_text = cfg.system_prompt;
     if (!cfg.enable_thinking) {
-        // Suprime razonamiento largo en modelos Qwen3/DeepSeek/etc. cuando Thinking=OFF
         sys_text += " Responde directamente sin mostrar razonamiento interno ni etiquetas <think>. /no_think";
     }
 
@@ -291,13 +479,11 @@ void MatrixEngine::initBackends(const std::string& backend_dir, bool allow_gpu) 
         }
     }, nullptr);
 #endif
-    // Evaluar ggml_backend_score() en cada libggml-cpu-*.so y cargar SOLO la mejor variante
-    // (ej. armv8.2_2 DOTPROD+FP16 en TB350FU/TB321FU, armv8.0_1 en CAT S52).
-    // Nunca carga libggml-vulkan.so a menos que allow_gpu == true.
     bool loaded_cpu = false;
     if (!backend_dir_.empty()) {
         int best_score = 0;
         std::string best_path;
+        std::string best_name;
         if (DIR* d = ::opendir(backend_dir_.c_str())) {
             while (struct dirent* ent = ::readdir(d)) {
                 const std::string name = ent->d_name;
@@ -312,6 +498,7 @@ void MatrixEngine::initBackends(const std::string& backend_dir, bool allow_gpu) 
                         if (s > best_score) {
                             best_score = s;
                             best_path = full;
+                            best_name = name;
                         }
                         ::dlclose(h);
                     }
@@ -322,6 +509,10 @@ void MatrixEngine::initBackends(const std::string& backend_dir, bool allow_gpu) 
         if (!best_path.empty()) {
             if (ggml_backend_load(best_path.c_str()) != nullptr) {
                 loaded_cpu = true;
+                const std::string stem = endsWith(best_name, ".so")
+                    ? best_name.substr(0, best_name.size() - 3)
+                    : best_name;
+                g_active_cpu_tag = sanitizeTag(stem);
                 MLOGI("Mejor backend CPU cargado (score=%d): %s", best_score, best_path.c_str());
             }
         }
@@ -425,6 +616,7 @@ void MatrixEngine::freeContextLocked() {
 void MatrixEngine::freeModelLocked() {
     freeContextLocked();
     history_.clear();
+    g_active_mrpk_paths.clear();
     if (model_ != nullptr) {
         llama_model_free(model_);
         model_ = nullptr;
@@ -462,7 +654,6 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         cparams.abort_callback_data = &cancel_flag_;
         cparams.no_perf = true;
         cparams.kv_unified = true;
-        // En modo hibrido (10-18 capas) mantenemos KV en CPU para no saturar SurfaceFlinger/UI Android
         cparams.offload_kqv = (active_gpu_layers_ >= 99);
         return llama_init_from_model(model_, cparams);
     };
@@ -473,7 +664,6 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         : LLAMA_FLASH_ATTN_TYPE_DISABLED;
 
     ctx_ = initWith(req_kv, req_fa);
-    // Fallback automatico para arquitecturas/cuantizaciones que no admiten KV q4_0 o flash_attn estricto
     if (ctx_ == nullptr && (req_kv != GGML_TYPE_F16 || req_fa != LLAMA_FLASH_ATTN_TYPE_AUTO)) {
         MLOGE("Contexto con KV %s fallo; reintentando con KV F16 + flash_attn AUTO...", config_.kv_type.c_str());
         ctx_ = initWith(GGML_TYPE_F16, LLAMA_FLASH_ATTN_TYPE_AUTO);
@@ -499,8 +689,6 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
                 }
             }
             auto tp_batch = ggml_threadpool_params_default(batch_t);
-            // Poll moderado solo en prefill/batch para reducir latencia de barrera entre capas;
-            // decode sigue con poll=0 para mantener temperatura baja y ahorrar energia.
             tp_batch.poll = 50;
             if (config_.threads_override == 0 && topology_.batch_cpu_mask != 0) {
                 for (int i = 0; i < 64 && i < GGML_MAX_N_THREADS; ++i) {
@@ -568,23 +756,71 @@ bool MatrixEngine::loadFromFd(
     const ProcMemMb mem = readProcMemMb();
     const int64_t model_mb = static_cast<int64_t>(p.data_size / (1024ULL * 1024ULL));
     const bool disk_stream_risk = (mem.avail_mb > 0 && model_mb >= (mem.avail_mb * 85) / 100);
+
+    // Configurar cache file-backed de CPU_REPACK (CPU estilo Asset) de forma estandar para cualquier GGUF.
+    std::string repack_dir;
+    std::string repack_key;
+    bool repack_cache_active = false;
+    bool repack_cache_hit = false;
+    if (cfg.repack_weights) {
+        repack_dir = resolveRepackCacheDir();
+        if (!repack_dir.empty()) {
+            repack_key = buildRepackCacheKey(use_fd, p.data_offset, p.data_size);
+            const std::string ok_path = repack_dir + "/" + repack_key + ".ok";
+            struct stat st_ok{};
+            repack_cache_hit = (::stat(ok_path.c_str(), &st_ok) == 0);
+
+            const uint64_t free_bytes = readFreeDiskBytes(repack_dir);
+            const uint64_t need_bytes = p.data_size + (512ULL * 1024ULL * 1024ULL);
+            const bool can_bake = repack_cache_hit || (free_bytes >= need_bytes);
+
+            if (can_bake) {
+                if (!repack_cache_hit) {
+                    cleanupRepackTmpFiles(repack_dir, repack_key);
+                }
+                const uint64_t gen = g_repack_load_gen.fetch_add(1, std::memory_order_relaxed) + 1;
+                char gen_buf[32];
+                std::snprintf(gen_buf, sizeof(gen_buf), "%" PRIu64, gen);
+                ::setenv("MATRIX_REPACK_CACHE_DIR", repack_dir.c_str(), 1);
+                ::setenv("MATRIX_REPACK_CACHE_KEY", repack_key.c_str(), 1);
+                ::setenv("MATRIX_REPACK_LOAD_GEN", gen_buf, 1);
+                ::setenv("MATRIX_REPACK_ALLOW_BAKE", repack_cache_hit ? "0" : "1", 1);
+                repack_cache_active = true;
+                MLOGI("RepackCache %s key=%s free=%" PRIu64 "MB need=%" PRIu64 "MB",
+                      repack_cache_hit ? "HIT" : "MISS(bake)",
+                      repack_key.c_str(),
+                      free_bytes / (1024ULL * 1024ULL),
+                      need_bytes / (1024ULL * 1024ULL));
+            } else {
+                ::unsetenv("MATRIX_REPACK_CACHE_KEY");
+                ::unsetenv("MATRIX_REPACK_ALLOW_BAKE");
+                MLOGI("RepackCache omitido por espacio libre (%" PRIu64 "MB < %" PRIu64 "MB)",
+                      free_bytes / (1024ULL * 1024ULL),
+                      need_bytes / (1024ULL * 1024ULL));
+            }
+        }
+    } else {
+        ::unsetenv("MATRIX_REPACK_CACHE_KEY");
+        ::unsetenv("MATRIX_REPACK_ALLOW_BAKE");
+    }
+
     MLOGI("Carga modelo=%" PRId64 "MB offset=%" PRIu64 " MemTotal=%" PRId64 "MB MemAvail=%" PRId64 "MB repack=%d modo=%s",
           model_mb, static_cast<uint64_t>(p.data_offset),
           mem.total_mb, mem.avail_mb, cfg.repack_weights ? 1 : 0,
           disk_stream_risk ? "DISK-STREAM" : "RAM");
 
-    // Streaming secuencial por capas + precarga inicial acotada (64 MB max) para no saturar RAM en equipos modestos.
 #ifdef POSIX_FADV_SEQUENTIAL
     ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(p.data_size), POSIX_FADV_SEQUENTIAL);
 #endif
 #ifdef POSIX_FADV_WILLNEED
-    const uint64_t warm_bytes = std::min<uint64_t>(64ULL * 1024ULL * 1024ULL, p.data_size);
-    if (warm_bytes > 0) {
-        ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(warm_bytes), POSIX_FADV_WILLNEED);
+    if (!repack_cache_hit) {
+        const uint64_t warm_bytes = std::min<uint64_t>(64ULL * 1024ULL * 1024ULL, p.data_size);
+        if (warm_bytes > 0) {
+            ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(warm_bytes), POSIX_FADV_WILLNEED);
+        }
     }
 #endif
 
-    // Seleccion explicita de dispositivos: CPU puro por defecto, o Vulkan GPU hibrido/total
     ggml_backend_dev_t cpu_only_devs[2] = {
         ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU),
         nullptr
@@ -600,12 +836,9 @@ bool MatrixEngine::loadFromFd(
         llama_model_params mparams = llama_model_default_params();
         mparams.devices = (n_gpu_layers > 0) ? nullptr : (cpu_only_devs[0] ? cpu_only_devs : nullptr);
         mparams.n_gpu_layers = n_gpu_layers;
-        // Streaming bajo demanda estilo motor de videojuegos (mmap zero-copy + lazy tensors)
         mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
         mparams.lazy_mode = LLAMA_LAZY_MODE_ON;
         mparams.check_tensors = false;
-        // Zero-Copy puro (false) minimiza RssAnon; Turbo NEON (true) acelera sobre todo prefill/TTFT
-        // usando CPU_REPACK en RAM anonima (pendiente de paso a buffer file-backed).
         mparams.use_extra_bufts = cfg.repack_weights;
         mparams.progress_callback = g_llama_progress_cb;
         mparams.progress_callback_user_data = &prog_bridge;
@@ -621,12 +854,23 @@ bool MatrixEngine::loadFromFd(
         MLOGE("Carga en GPU Vulkan (%d capas) fallo; reintentando en CPU...", req_gpu_layers);
         chosen_gpu = 0;
         prog_bridge.last_reported = -1.0f;
+        if (repack_cache_active && !repack_cache_hit) {
+            cleanupRepackTmpFiles(repack_dir, repack_key);
+        }
         m = tryLoad(0);
     }
 
     const double load_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t_load0).count();
     const ProcUsage u_load1 = readProcessUsage();
+
+    if (repack_cache_active) {
+        g_active_mrpk_paths = commitAndListMrpk(repack_dir, repack_key, m != nullptr);
+        MLOGI("RepackCache %s buffers=%zu",
+              m != nullptr ? (repack_cache_hit ? "HIT-OK" : "BAKE-OK") : "ABORTED",
+              g_active_mrpk_paths.size());
+    }
+
     if (u_load0.ok && u_load1.ok) {
         MLOGI("Load done: wall=%.0fms majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms gpu_layers=%d",
               load_ms,
@@ -695,7 +939,6 @@ void MatrixEngine::updateRuntimeConfig(
         int32_t max_tokens,
         bool enable_thinking,
         const std::string& system_prompt) {
-    // Nunca bloquea el hilo principal/UI si el motor esta generando en segundo plano
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return;
     config_.temperature = temperature;
@@ -732,7 +975,6 @@ void MatrixEngine::setHistory(const std::vector<std::pair<std::string, std::stri
 }
 
 bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbacks& cb) {
-    // Prioridad amigable con el Main Thread de Android (evita ANR/congelamiento en tareas pesadas)
 #ifdef __ANDROID__
     ::setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 5);
 #endif
@@ -819,7 +1061,6 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
     const int32_t n_tok = static_cast<int32_t>(tokens.size());
     prompt_tokens = n_tok;
 
-    // Reutilizacion real del KV-cache por prefijo comun (LCP)
     size_t common = 0;
     const size_t min_len = std::min(kv_tokens_.size(), tokens.size());
     while (common < min_len && kv_tokens_[common] == tokens[common]) {
@@ -916,7 +1157,6 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
             }
             ++gen_tokens;
             if (!have_decode_t0) {
-                // Inicia el cronometro real de decode tras emitir el primer token (evita pico falso ~20 tok/s)
                 t_decode_start = std::chrono::steady_clock::now();
                 u_gen0 = readProcessUsage();
                 have_decode_t0 = true;
@@ -1017,6 +1257,7 @@ void MatrixEngine::sleepIdle() {
                         static_cast<off_t>(probe_.data_size), POSIX_FADV_DONTNEED);
 #endif
     }
+    adviseDontNeedFiles(g_active_mrpk_paths);
     if (model_ != nullptr) {
         state_.store(EngineState::IdleSleeping, std::memory_order_release);
     }
