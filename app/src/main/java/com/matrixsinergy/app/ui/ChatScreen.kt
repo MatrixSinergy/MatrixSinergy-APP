@@ -94,14 +94,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.matrixsinergy.app.engine.AgentMode
 import com.matrixsinergy.app.engine.AttachmentItem
 import com.matrixsinergy.app.engine.EngineSettings
@@ -112,6 +119,8 @@ import com.matrixsinergy.app.engine.ToolApprovalPolicy
 import com.matrixsinergy.app.storage.AppThemeMode
 import com.matrixsinergy.app.storage.LocalAssetPack
 import com.matrixsinergy.app.ui.theme.LocalMatrixPalette
+import com.matrixsinergy.app.ui.theme.MatrixDisplayFont
+import com.matrixsinergy.app.ui.theme.MatrixMonoFont
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -450,8 +459,9 @@ private fun TelemetryStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .clickable { onToggleExpand() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -459,13 +469,13 @@ private fun TelemetryStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        Icons.Outlined.Speed,
-                        contentDescription = null,
-                        tint = if (tempC != null && tempC >= 45f) thermalTint else pal.accent,
-                        modifier = Modifier.size(14.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (tempC != null && tempC >= 45f) thermalTint else pal.accent),
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = buildString {
                             append("${tel.appAnonMb}MB anon · ${tel.sysAvailMb}/${tel.sysTotalMb}MB · $accel")
@@ -473,29 +483,35 @@ private fun TelemetryStrip(
                         },
                         color = thermalTint,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MatrixMonoFont,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Spacer(Modifier.width(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (isMulti) pal.accent.copy(alpha = 0.2f) else pal.card,
-                    border = BorderStroke(1.dp, if (isMulti) pal.accent else pal.border),
+                Spacer(Modifier.width(8.dp))
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable { onOpenMultiAgent() },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    val activeCount = ui.multiAgentRoles.count { it.enabled }
-                    Text(
-                        text = if (isMulti) "Multi ${activeCount}x" else "Individual",
-                        color = if (isMulti) pal.accent else pal.muted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isMulti) pal.accent.copy(alpha = 0.16f) else pal.card,
+                        border = BorderStroke(1.dp, if (isMulti) pal.accent.copy(alpha = 0.7f) else pal.border),
+                    ) {
+                        val activeCount = ui.multiAgentRoles.count { it.enabled }
+                        Text(
+                            text = if (isMulti) "Multi ${activeCount}x" else "Individual",
+                            color = if (isMulti) pal.accent else pal.muted,
+                            fontSize = 10.sp,
+                            fontFamily = MatrixMonoFont,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
 
@@ -504,54 +520,114 @@ private fun TelemetryStrip(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(pal.card)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "MONITOR HARDWARE Y ASSET ZERO-COPY",
-                        color = pal.accent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Proceso: RSS ${tel.appRssMb} MB (Anon ${tel.appAnonMb} MB · PageCache ${tel.appFileMb} MB · Swap ${tel.appSwapMb} MB)",
-                        color = pal.text,
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "MONITOR HARDWARE",
+                            color = pal.accent,
+                            fontSize = 10.5.sp,
+                            fontFamily = MatrixMonoFont,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        if (thermalParts.isNotEmpty()) {
+                            Text(
+                                text = thermalParts,
+                                color = thermalTint,
+                                fontSize = 10.5.sp,
+                                fontFamily = MatrixMonoFont,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TelemetryStatPill("RSS", "${tel.appRssMb} MB", pal.text, Modifier.weight(1f))
+                        TelemetryStatPill("ANON", "${tel.appAnonMb} MB", pal.accent, Modifier.weight(1f))
+                        TelemetryStatPill("CACHE", "${tel.appFileMb} MB", pal.text, Modifier.weight(1f))
+                        TelemetryStatPill("SWAP", "${tel.appSwapMb} MB", if (tel.appSwapMb > 0L) pal.amber else pal.muted, Modifier.weight(1f))
+                    }
+
                     if (modelMb > 0) {
                         val savedMb = (modelMb - tel.appAnonMb).coerceAtLeast(0L)
-                        Text(
-                            text = "Modelo en disco: $modelMb MB · Ahorro RAM Anon Zero-Copy: ~$savedMb MB",
-                            color = pal.accent,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    if (thermalParts.isNotEmpty()) {
-                        Text(
-                            text = "CPU reloj / térmica: $thermalParts",
-                            color = thermalTint,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = pal.accent.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Modelo: $modelMb MB · Ahorro Anon Zero-Copy: ~$savedMb MB",
+                                color = pal.accent,
+                                fontSize = 11.sp,
+                                fontFamily = MatrixMonoFont,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                     Text(
                         text = "${tel.androidVersion} · ${ui.topology}",
                         color = pal.muted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        fontFamily = MatrixMonoFont,
                     )
                     if (ui.activeModel != null && !ui.activeModel.isDirectAsset) {
                         Text(
-                            text = "Tip: este modelo está montado vía SAF/FUSE. Usa 'Modelos → Crear .pak 4KB' para almacenamiento directo sin FUSE (más fluido en 3–4 GB RAM).",
+                            text = "Tip: este modelo está montado vía SAF/FUSE. Usa 'Modelos → Crear .pak 4KB' para almacenamiento directo sin FUSE.",
                             color = pal.amber,
                             fontSize = 11.sp,
                         )
                     }
                 }
             }
-            HorizontalDivider(color = pal.border.copy(alpha = 0.5f))
+            HorizontalDivider(color = pal.border.copy(alpha = 0.55f))
+        }
+    }
+}
+
+@Composable
+private fun TelemetryStatPill(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val pal = LocalMatrixPalette.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = pal.surface,
+        border = BorderStroke(1.dp, pal.border.copy(alpha = 0.8f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = label,
+                color = pal.muted,
+                fontSize = 9.sp,
+                fontFamily = MatrixMonoFont,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = value,
+                color = valueColor,
+                fontSize = 11.sp,
+                fontFamily = MatrixMonoFont,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -580,7 +656,7 @@ private fun TopHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onOpenDrawer) {
@@ -590,22 +666,34 @@ private fun TopHeaderBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onOpenAssets() }
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(14.dp)
                             .clip(CircleShape)
-                            .background(dotColor)
-                    )
+                            .background(dotColor.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = ui.activeModel?.displayName ?: "MatrixSinergy",
                         color = pal.text,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.5.sp,
+                        fontFamily = MatrixDisplayFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        letterSpacing = (-0.2).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -616,29 +704,35 @@ private fun TopHeaderBar(
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 21.dp),
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = pal.card,
-                border = BorderStroke(1.dp, pal.border),
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { onOpenAssets() },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (ui.activeModel != null) pal.accent.copy(alpha = 0.12f) else pal.card,
+                    border = BorderStroke(1.dp, if (ui.activeModel != null) pal.accent.copy(alpha = 0.45f) else pal.border),
                 ) {
-                    Icon(
-                        Icons.Outlined.Inventory2,
-                        contentDescription = null,
-                        tint = pal.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text("Modelos", color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Inventory2,
+                            contentDescription = null,
+                            tint = pal.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Modelos", color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
@@ -682,28 +776,55 @@ private fun AppNavigationDrawer(
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = "MatrixSinergy",
-                color = pal.text,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-            Text(
-                text = "v0.8.0 · Asset Zero-Copy · GFM · Multi-Agente",
-                color = pal.accent,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-            Text(
-                text = "RAM App: ${ui.telemetry.appAnonMb} MB anon · Libre: ${ui.telemetry.sysAvailMb}/${ui.telemetry.sysTotalMb} MB",
-                color = pal.muted,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = pal.card,
+                border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(pal.accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "MatrixSinergy",
+                            color = pal.text,
+                            fontFamily = MatrixDisplayFont,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                        )
+                    }
+                    Text(
+                        text = "v0.8.0 · Asset Zero-Copy · Multi-Agente",
+                        color = pal.accent,
+                        fontFamily = MatrixMonoFont,
+                        fontSize = 10.5.sp,
+                    )
+                    Text(
+                        text = "RAM ${ui.telemetry.appAnonMb} MB anon · ${ui.telemetry.sysAvailMb}/${ui.telemetry.sysTotalMb} MB libre",
+                        color = pal.muted,
+                        fontFamily = MatrixMonoFont,
+                        fontSize = 10.5.sp,
+                    )
+                }
+            }
 
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider(color = pal.border)
             Spacer(Modifier.height(6.dp))
 
             NavigationDrawerItem(
@@ -845,22 +966,19 @@ private fun EdgeGalleryMessageItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (canRetry && !msg.retryPrompt.isNullOrBlank()) {
-                IconButton(
-                    onClick = { onRetry(msg.retryPrompt) },
-                    modifier = Modifier.size(30.dp),
-                ) {
+                IconButton(onClick = { onRetry(msg.retryPrompt) }) {
                     Icon(
                         Icons.Outlined.Refresh,
                         contentDescription = "Reintentar prompt",
                         tint = pal.muted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
             Surface(
                 shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
                 color = pal.userBubble,
-                border = BorderStroke(1.dp, pal.border),
+                border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.28f)),
                 modifier = Modifier.widthIn(max = 310.dp),
             ) {
                 Text(
@@ -925,26 +1043,20 @@ private fun EdgeGalleryMessageItem(
 
                 if (!msg.isStreaming && msg.content.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onSpeak,
-                            modifier = Modifier.size(30.dp),
-                        ) {
+                        IconButton(onClick = onSpeak) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.VolumeUp,
                                 contentDescription = "Leer en voz alta",
                                 tint = pal.muted,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
-                        IconButton(
-                            onClick = { clipboard.setText(AnnotatedString(msg.content)) },
-                            modifier = Modifier.size(30.dp),
-                        ) {
+                        IconButton(onClick = { clipboard.setText(AnnotatedString(msg.content)) }) {
                             Icon(
                                 Icons.Outlined.ContentCopy,
                                 contentDescription = "Copiar respuesta",
                                 tint = pal.muted,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
@@ -1050,103 +1162,210 @@ private fun EmptyGalleryState(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            Icons.Outlined.AutoAwesome,
-            contentDescription = null,
-            tint = pal.accent,
-            modifier = Modifier.size(38.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(116.dp)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            pal.accent.copy(alpha = if (pal.isLight) 0.20f else 0.24f),
+                            pal.accent.copy(alpha = 0.04f),
+                            Color.Transparent,
+                        )
+                    ),
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = pal.card,
+                border = BorderStroke(1.2.dp, pal.accent.copy(alpha = 0.55f)),
+                tonalElevation = 2.dp,
+                modifier = Modifier.size(64.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (ui.activeModel != null) Icons.Outlined.Memory else Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = pal.accent,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = pal.accent.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.35f)),
+        ) {
+            Text(
+                text = if (ui.activeModel != null) "MODELO MONTADO" else "ASSET ZERO-COPY",
+                color = pal.accent,
+                fontSize = 10.sp,
+                fontFamily = MatrixMonoFont,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
         Text(
-            text = if (ui.activeModel != null) ui.activeModel.displayName else "MatrixSinergy Asset Engine",
+            text = if (ui.activeModel != null) ui.activeModel.displayName else "MatrixSinergy",
             color = pal.text,
-            fontSize = 19.sp,
+            fontFamily = MatrixDisplayFont,
+            fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.5).sp,
+            textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = if (ui.activeModel != null) {
-                "Activo en Zero-Copy (${if (ui.activeModel.gpuLayers > 0) "GPU ${ui.activeModel.gpuLayers}L" else "CPU ARM64"} · ctx ${ui.activeModel.nCtx}). El modelo puede ejecutar Shell y Web de forma autónoma y sigue generando en segundo plano si sales de la app."
+                "${if (ui.activeModel.gpuLayers > 0) "GPU ${ui.activeModel.gpuLayers}L" else "CPU ARM64"} · ctx ${ui.activeModel.nCtx} · Shell y Web autónomos en segundo plano."
             } else {
-                "Monta cualquier modelo .pak (4KB) o .gguf con Zero-Copy. Toca la barra superior de RAM para ver el monitor en vivo."
+                "Ejecuta modelos locales .pak (4KB) o .gguf con streaming directo y mínimo consumo de RAM."
             },
             color = pal.muted,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 340.dp),
         )
 
         if (ui.gpuCrashReverted) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = pal.amber.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, pal.amber.copy(alpha = 0.5f)),
             ) {
                 Text(
-                    text = "Protección GPU: el driver Vulkan falló en el último intento y se revirtió automáticamente a CPU optimizado.",
+                    text = "Protección GPU: el driver Vulkan falló en el último intento y se revirtió automáticamente a CPU.",
                     color = pal.amber,
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 )
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(22.dp))
 
         if (ui.activeModel == null) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 380.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            ) {
+                listOf("mmap 4KB", "KV q4_0", "big.LITTLE").forEach { tag ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = pal.surface,
+                        border = BorderStroke(1.dp, pal.border),
+                    ) {
+                        Text(
+                            text = tag,
+                            color = pal.muted,
+                            fontSize = 10.5.sp,
+                            fontFamily = MatrixMonoFont,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 380.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
                     onClick = onPickModel,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accentStrong),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = pal.accentStrong,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Abrir modelo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Abrir modelo", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                 }
                 OutlinedButton(
                     onClick = onOpenAssets,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
                     border = BorderStroke(1.dp, pal.border),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Asset Packs", color = pal.text)
+                    Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Asset Packs", color = pal.text, fontSize = 13.5.sp)
                 }
             }
         } else {
             val suggestions = listOf(
-                "Revisa el sistema de este Android usando la terminal y dime arquitectura y memoria libre",
-                "Busca en internet las últimas novedades sobre modelos GGUF y resúmelas",
-                "Diseña un script Python rápido y verifícalo paso a paso",
+                Triple(Icons.Outlined.Terminal, "Diagnóstico Android", "Revisa el sistema de este Android usando la terminal y dime arquitectura y memoria libre"),
+                Triple(Icons.Outlined.Language, "Resumen Web", "Busca en internet las últimas novedades sobre modelos GGUF y resúmelas"),
+                Triple(Icons.Outlined.Code, "Script Python", "Diseña un script Python rápido y verifícalo paso a paso"),
             )
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                suggestions.forEach { s ->
+                suggestions.forEach { (icon, title, promptText) ->
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = pal.card,
                         border = BorderStroke(1.dp, pal.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onQuickPrompt(s) },
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onQuickPrompt(promptText) },
                     ) {
-                        Text(
-                            text = s,
-                            color = pal.text,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(pal.accent.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(icon, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, color = pal.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = promptText,
+                                    color = pal.muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = pal.muted, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -1171,92 +1390,93 @@ private fun InputDock(
 ) {
     val pal = LocalMatrixPalette.current
 
-    Surface(
-        color = pal.surface,
-        tonalElevation = 2.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(pal.bg)
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(BorderStroke(0.5.dp, pal.border))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (isSpeaking) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+        if (isSpeaking) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = pal.accent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, pal.accent),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onStopSpeaking() },
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = pal.accent.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, pal.accent),
-                        modifier = Modifier.clickable { onStopSpeaking() },
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Stop, contentDescription = null, tint = pal.accent, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Detener voz", color = pal.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        }
+                        Icon(Icons.Outlined.Stop, contentDescription = null, tint = pal.accent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Detener voz", color = pal.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
+        }
 
-            if (attachments.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    attachments.forEach { a ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = pal.card,
-                            border = BorderStroke(1.dp, pal.border),
+        if (attachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                attachments.forEach { a ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = pal.card,
+                        border = BorderStroke(1.dp, pal.border),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = a.displayName,
-                                    color = pal.text,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp),
-                                )
-                                IconButton(
-                                    onClick = { onRemoveAttachment(a.id) },
-                                    modifier = Modifier.size(22.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", tint = pal.muted, modifier = Modifier.size(14.dp))
-                                }
+                            Text(
+                                text = a.displayName,
+                                color = pal.text,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 150.dp),
+                            )
+                            IconButton(onClick = { onRemoveAttachment(a.id) }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Quitar", tint = pal.muted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
             }
+        }
 
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = pal.surface,
+            tonalElevation = 2.dp,
+            border = BorderStroke(1.dp, pal.border),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 IconButton(
                     onClick = onPickAttachment,
                     enabled = !busyLoading && !isGenerating,
-                    modifier = Modifier.size(42.dp),
                 ) {
-                    Icon(Icons.Outlined.AttachFile, contentDescription = "Adjuntar archivo o media", tint = pal.muted)
+                    Icon(Icons.Outlined.AttachFile, contentDescription = "Adjuntar archivo o media", tint = pal.muted, modifier = Modifier.size(20.dp))
                 }
 
                 OutlinedTextField(
@@ -1267,20 +1487,19 @@ private fun InputDock(
                         Text(
                             "Pide algo al modelo...",
                             color = pal.muted,
-                            fontSize = 14.sp,
+                            fontSize = 14.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
                     maxLines = 5,
-                    shape = RoundedCornerShape(22.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = pal.text,
                         unfocusedTextColor = pal.text,
-                        focusedBorderColor = pal.accent,
-                        unfocusedBorderColor = pal.border,
-                        focusedContainerColor = pal.bg,
-                        unfocusedContainerColor = pal.bg,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
                         cursorColor = pal.accent,
                     ),
                 )
@@ -1288,41 +1507,50 @@ private fun InputDock(
                 IconButton(
                     onClick = onVoiceClick,
                     enabled = !busyLoading && !isGenerating,
-                    modifier = Modifier.size(42.dp),
                 ) {
-                    Icon(Icons.Outlined.Mic, contentDescription = "Dictar por voz", tint = pal.muted)
+                    Icon(Icons.Outlined.Mic, contentDescription = "Dictar por voz", tint = pal.muted, modifier = Modifier.size(20.dp))
                 }
 
                 if (isGenerating) {
-                    Surface(
-                        shape = CircleShape,
-                        color = pal.error,
+                    Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable { onStop() },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Stop, contentDescription = "Detener", tint = Color.White, modifier = Modifier.size(20.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = pal.error,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Stop, contentDescription = "Detener", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                 } else {
                     val canSend = !busyLoading && (value.isNotBlank() || attachments.isNotEmpty())
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canSend) pal.accentStrong else pal.card,
+                    Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(enabled = canSend) { onSend() },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.Send,
-                                contentDescription = "Enviar",
-                                tint = if (canSend) Color.White else pal.muted,
-                                modifier = Modifier.size(19.dp),
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (canSend) pal.accentStrong else pal.card,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.Send,
+                                    contentDescription = "Enviar",
+                                    tint = if (canSend) Color.White else pal.muted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
