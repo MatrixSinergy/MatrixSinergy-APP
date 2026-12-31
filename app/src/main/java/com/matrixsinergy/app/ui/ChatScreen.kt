@@ -430,6 +430,18 @@ private fun TelemetryStrip(
     }
     val isMulti = ui.settings.agentMode == AgentMode.MULTI_AGENT
 
+    val tempC = tel.cpuTempC
+    val freqMhz = tel.maxCurFreqMhz
+    val thermalTint = when {
+        tempC != null && tempC >= 55f -> pal.error
+        tempC != null && tempC >= 45f -> pal.amber
+        else -> pal.muted
+    }
+    val thermalParts = buildList {
+        if (tempC != null) add("%.1f°C".format(tempC))
+        if (freqMhz != null) add("${freqMhz}MHz")
+    }.joinToString(" · ")
+
     Surface(
         color = pal.surface,
         modifier = Modifier.fillMaxWidth(),
@@ -439,7 +451,7 @@ private fun TelemetryStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onToggleExpand() }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -450,13 +462,16 @@ private fun TelemetryStrip(
                     Icon(
                         Icons.Outlined.Speed,
                         contentDescription = null,
-                        tint = pal.accent,
+                        tint = if (tempC != null && tempC >= 45f) thermalTint else pal.accent,
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "RAM ${tel.appAnonMb}MB anon · ${tel.sysAvailMb}/${tel.sysTotalMb}MB libre · $accel",
-                        color = pal.muted,
+                        text = buildString {
+                            append("${tel.appAnonMb}MB anon · ${tel.sysAvailMb}/${tel.sysTotalMb}MB · $accel")
+                            if (thermalParts.isNotEmpty()) append(" · $thermalParts")
+                        },
+                        color = thermalTint,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
@@ -509,6 +524,14 @@ private fun TelemetryStrip(
                         Text(
                             text = "Modelo en disco: $modelMb MB · Ahorro RAM Anon Zero-Copy: ~$savedMb MB",
                             color = pal.accent,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    if (thermalParts.isNotEmpty()) {
+                        Text(
+                            text = "CPU reloj / térmica: $thermalParts",
+                            color = thermalTint,
                             fontSize = 11.5.sp,
                             fontFamily = FontFamily.Monospace,
                         )
@@ -1407,7 +1430,7 @@ private fun EngineSettingsSheet(
     ) {
         Text("Ajustes del Motor (Chat Individual)", color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "Zero-Copy Asset (--no-repack, KV q4_0, Flash-Attn, POSIX_FADV_RANDOM). Para roles encadenados usa 'Estudio Multi-Agente' en el menú.",
+            text = "Zero-Copy Asset (KV q4_0, Flash-Attn, streaming secuencial). Para roles encadenados usa 'Estudio Multi-Agente' en el menú.",
             color = pal.muted,
             fontSize = 12.sp,
         )
@@ -1470,13 +1493,13 @@ private fun EngineSettingsSheet(
             }
         }
 
-        // Modo Asset: Zero-Copy Puro vs Turbo NEON (Repack ARM64)
+        // Modo Asset: Zero-Copy Puro vs Turbo NEON (Repack ARM64 con caché file-backed)
         ToggleRow(
-            title = "Turbo NEON (Repack ARM64 +30-45% tok/s)",
+            title = "Turbo NEON (Repack ARM64 · caché Asset)",
             subtitle = if (s.repackWeights) {
-                "Activo: reempaqueta tensores para máxima velocidad CPU si sobra RAM"
+                "Activo: acelera sobre todo prefill/TTFT (hasta 2×) usando caché file-backed .mrpk sin duplicar pesos en RAM anónima"
             } else {
-                "Desactivado (Zero-Copy Puro): mínima RAM anónima, ideal para 4 GB o modelos grandes"
+                "Zero-Copy Puro: lectura directa del .pak/.gguf sin archivo caché adicional en disco"
             },
             checked = s.repackWeights,
             onCheckedChange = onToggleRepackTurbo,
