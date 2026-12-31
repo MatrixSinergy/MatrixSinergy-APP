@@ -14,6 +14,10 @@ Aplicación Android independiente en **Kotlin + Jetpack Compose + C++20/NDK (JNI
   - `service/ModelOrchestratorService.kt`: `ForegroundService` con watchdog 2-niveles (`Idle` 10m / `Cold` 20m), respuesta a `onTrimMemory()` y notificación con botones **Stop / Cold Sleep**.
   - `ui/ChatViewModel.kt`, `ui/ChatScreen.kt`, `MainActivity.kt`: UI Jetpack Compose con selector SAF (`ACTION_OPEN_DOCUMENT`), cajón colapsable de `Thinking` en vivo y telemetría (`TTFT`, `tok/s`).
 
+## Edición visual con AI Studio
+
+Este proyecto es Android nativo con Kotlin y Jetpack Compose. Para editar solo la apariencia sin reemplazar la app ni alterar su motor o compilación, sigue el alcance y las instrucciones de [AI_STUDIO_VISUAL_EDITING.md](AI_STUDIO_VISUAL_EDITING.md).
+
 ## Probar el núcleo nativo C++ en Termux/Linux
 
 ```bash
