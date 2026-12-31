@@ -13,14 +13,11 @@ data class SystemTelemetry(
     val appFileMb: Long = 0L,
     val appSwapMb: Long = 0L,
     val cpuCores: Int = Runtime.getRuntime().availableProcessors(),
+    val cpuTempC: Float? = null,
+    val maxCurFreqMhz: Int? = null,
     val androidVersion: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
 )
 
-/**
- * Lector ligero de telemetria en vivo desde /proc/self/status y ActivityManager.
- * Permite ver exactamente cuanta RAM anonima (RssAnon) ahorra el modo Asset Zero-Copy
- * frente al cache de paginas limpio (RssFile) que Android puede reclamar sin swap.
- */
 object SystemMonitor {
 
     fun sample(context: Context): SystemTelemetry {
@@ -46,6 +43,7 @@ object SystemMonitor {
         } catch (_: Exception) {
         }
 
+        val cores = Runtime.getRuntime().availableProcessors()
         return SystemTelemetry(
             sysAvailMb = availMb,
             sysTotalMb = totalMb,
@@ -53,8 +51,50 @@ object SystemMonitor {
             appAnonMb = anonKb / 1024L,
             appFileMb = fileKb / 1024L,
             appSwapMb = swapKb / 1024L,
-            cpuCores = Runtime.getRuntime().availableProcessors(),
+            cpuCores = cores,
+            cpuTempC = readCpuTempC(),
+            maxCurFreqMhz = readMaxCurrentFreqMhz(cores),
         )
+    }
+
+    private fun readCpuTempC(): Float? {
+        return try {
+            val zones = File("/sys/class/thermal").listFiles { f ->
+                f.isDirectory && f.name.startsWith("thermal_zone")
+            } ?: return null
+
+            var preferred: Float? = null
+            var fallback: Float? = null
+            for (z in zones) {
+                val type = runCatching { File(z, "type").readText().trim().lowercase() }.getOrNull().orEmpty()
+                if (type.contains("batt") || type.contains("chg") || type.contains("usb")) continue
+                val raw = runCatching { File(z, "temp").readText().trim().toFloat() }.getOrNull() ?: continue
+                val c = if (raw > 200f) raw / 1000f else raw
+                if (c !in 10f..120f) continue
+                if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") || type.contains("big")) {
+                    if (preferred == null || c > preferred) preferred = c
+                } else if (fallback == null || c > fallback) {
+                    fallback = c
+                }
+            }
+            preferred ?: fallback
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readMaxCurrentFreqMhz(cores: Int): Int? {
+        return try {
+            var maxKhz = 0L
+            for (i in 0 until cores) {
+                val f = File("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq")
+                val khz = runCatching { f.readText().trim().toLong() }.getOrNull() ?: continue
+                if (khz > maxKhz) maxKhz = khz
+            }
+            if (maxKhz > 0L) (maxKhz / 1000L).toInt() else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseKb(line: String): Long {
