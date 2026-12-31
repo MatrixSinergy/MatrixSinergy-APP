@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
+#include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -32,6 +34,72 @@ namespace matrix {
 
 #ifdef MATRIX_WITH_LLAMA
 namespace {
+
+bool isInterestingLlamaInfo(const char* text) {
+    if (!text) return false;
+    static const char* const kKeys[] = {
+        "CPU_REPACK",
+        "CPU_Mapped",
+        "Vulkan",
+        "repack",
+        "lazy",
+        "buffer size",
+        "load_tensors",
+        "KV buffer",
+        "compute buffer",
+        "offloaded",
+    };
+    for (const char* k : kKeys) {
+        if (std::strstr(text, k) != nullptr) return true;
+    }
+    return false;
+}
+
+struct ProcUsage {
+    int64_t utime_ms = 0;
+    int64_t stime_ms = 0;
+    int64_t majflt = 0;
+    int64_t minflt = 0;
+    bool ok = false;
+};
+
+ProcUsage readProcessUsage() {
+    ProcUsage u;
+    struct rusage ru{};
+    if (::getrusage(RUSAGE_SELF, &ru) == 0) {
+        u.utime_ms = static_cast<int64_t>(ru.ru_utime.tv_sec) * 1000LL +
+                     static_cast<int64_t>(ru.ru_utime.tv_usec) / 1000LL;
+        u.stime_ms = static_cast<int64_t>(ru.ru_stime.tv_sec) * 1000LL +
+                     static_cast<int64_t>(ru.ru_stime.tv_usec) / 1000LL;
+        u.majflt = static_cast<int64_t>(ru.ru_majflt);
+        u.minflt = static_cast<int64_t>(ru.ru_minflt);
+        u.ok = true;
+    }
+    return u;
+}
+
+struct ProcMemMb {
+    int64_t total_mb = 0;
+    int64_t avail_mb = 0;
+};
+
+ProcMemMb readProcMemMb() {
+    ProcMemMb m;
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    if (!f) return m;
+    char line[128];
+    while (std::fgets(line, sizeof(line), f)) {
+        long long kb = 0;
+        if (std::sscanf(line, "MemTotal: %lld kB", &kb) == 1) {
+            m.total_mb = static_cast<int64_t>(kb / 1024LL);
+        } else if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) {
+            m.avail_mb = static_cast<int64_t>(kb / 1024LL);
+        }
+        if (m.total_mb > 0 && m.avail_mb > 0) break;
+    }
+    std::fclose(f);
+    return m;
+}
 
 // Prueba aislada en subproceso hijo (fork) con timeout de 4s para verificar si el driver Vulkan
 // de este dispositivo es estable. Si el driver (ej. Mali con bug) hace SIGSEGV o se cuelga,
@@ -218,6 +286,8 @@ void MatrixEngine::initBackends(const std::string& backend_dir, bool allow_gpu) 
         if (!text || !text[0]) return;
         if (level >= GGML_LOG_LEVEL_WARN) {
             __android_log_print(ANDROID_LOG_WARN, "MatrixLlama", "%s", text);
+        } else if (level == GGML_LOG_LEVEL_INFO && isInterestingLlamaInfo(text)) {
+            __android_log_print(ANDROID_LOG_INFO, "MatrixLlama", "%s", text);
         }
     }, nullptr);
 #endif
@@ -429,7 +499,9 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
                 }
             }
             auto tp_batch = ggml_threadpool_params_default(batch_t);
-            tp_batch.poll = 0;
+            // Poll moderado solo en prefill/batch para reducir latencia de barrera entre capas;
+            // decode sigue con poll=0 para mantener temperatura baja y ahorrar energia.
+            tp_batch.poll = 50;
             if (config_.threads_override == 0 && topology_.batch_cpu_mask != 0) {
                 for (int i = 0; i < 64 && i < GGML_MAX_N_THREADS; ++i) {
                     tp_batch.cpumask[i] = ((topology_.batch_cpu_mask >> i) & 1ULL) != 0;
@@ -443,8 +515,9 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         }
     }
     kv_tokens_.clear();
-    MLOGI("Contexto listo: ctx=%d ubatch=%d gen_t=%d batch_t=%d repack=%d",
-          config_.n_ctx, config_.n_ubatch, gen_t, batch_t, config_.repack_weights ? 1 : 0);
+    MLOGI("Contexto listo: ctx=%d ubatch=%d gen_t=%d batch_t=%d repack=%d kv=%s",
+          config_.n_ctx, config_.n_ubatch, gen_t, batch_t,
+          config_.repack_weights ? 1 : 0, config_.kv_type.c_str());
     return true;
 }
 #endif
@@ -492,10 +565,23 @@ bool MatrixEngine::loadFromFd(
         return false;
     }
 
-    // Streaming secuencial por capas: permite al kernel Linux hacer prefetch de la capa N+1
-    // mientras la CPU calcula la capa N (elimina micro-frenos por page faults de 4KB).
+    const ProcMemMb mem = readProcMemMb();
+    const int64_t model_mb = static_cast<int64_t>(p.data_size / (1024ULL * 1024ULL));
+    const bool disk_stream_risk = (mem.avail_mb > 0 && model_mb >= (mem.avail_mb * 85) / 100);
+    MLOGI("Carga modelo=%" PRId64 "MB offset=%" PRIu64 " MemTotal=%" PRId64 "MB MemAvail=%" PRId64 "MB repack=%d modo=%s",
+          model_mb, static_cast<uint64_t>(p.data_offset),
+          mem.total_mb, mem.avail_mb, cfg.repack_weights ? 1 : 0,
+          disk_stream_risk ? "DISK-STREAM" : "RAM");
+
+    // Streaming secuencial por capas + precarga inicial acotada (64 MB max) para no saturar RAM en equipos modestos.
 #ifdef POSIX_FADV_SEQUENTIAL
     ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(p.data_size), POSIX_FADV_SEQUENTIAL);
+#endif
+#ifdef POSIX_FADV_WILLNEED
+    const uint64_t warm_bytes = std::min<uint64_t>(64ULL * 1024ULL * 1024ULL, p.data_size);
+    if (warm_bytes > 0) {
+        ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(warm_bytes), POSIX_FADV_WILLNEED);
+    }
 #endif
 
     // Seleccion explicita de dispositivos: CPU puro por defecto, o Vulkan GPU hibrido/total
@@ -518,12 +604,16 @@ bool MatrixEngine::loadFromFd(
         mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
         mparams.lazy_mode = LLAMA_LAZY_MODE_ON;
         mparams.check_tensors = false;
-        // Zero-Copy puro (false) ahorra RAM maxima; Turbo NEON (true) reempaqueta Q4_0/Q4_K para +30-45% tok/s si sobra RAM
+        // Zero-Copy puro (false) minimiza RssAnon; Turbo NEON (true) acelera sobre todo prefill/TTFT
+        // usando CPU_REPACK en RAM anonima (pendiente de paso a buffer file-backed).
         mparams.use_extra_bufts = cfg.repack_weights;
         mparams.progress_callback = g_llama_progress_cb;
         mparams.progress_callback_user_data = &prog_bridge;
         return llama_model_load_from_file_ptr(fp, mparams);
     };
+
+    const ProcUsage u_load0 = readProcessUsage();
+    const auto t_load0 = std::chrono::steady_clock::now();
 
     int32_t chosen_gpu = req_gpu_layers;
     llama_model* m = tryLoad(req_gpu_layers);
@@ -532,6 +622,19 @@ bool MatrixEngine::loadFromFd(
         chosen_gpu = 0;
         prog_bridge.last_reported = -1.0f;
         m = tryLoad(0);
+    }
+
+    const double load_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t_load0).count();
+    const ProcUsage u_load1 = readProcessUsage();
+    if (u_load0.ok && u_load1.ok) {
+        MLOGI("Load done: wall=%.0fms majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms gpu_layers=%d",
+              load_ms,
+              u_load1.majflt - u_load0.majflt,
+              u_load1.minflt - u_load0.minflt,
+              u_load1.utime_ms - u_load0.utime_ms,
+              u_load1.stime_ms - u_load0.stime_ms,
+              chosen_gpu);
     }
 
     if (!m) {
@@ -629,7 +732,7 @@ void MatrixEngine::setHistory(const std::vector<std::pair<std::string, std::stri
 }
 
 bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbacks& cb) {
-    // Prioridad amigable con el Main Thread de Android (evita ANR/congelamiento en tareas pesadas en TB350FU)
+    // Prioridad amigable con el Main Thread de Android (evita ANR/congelamiento en tareas pesadas)
 #ifdef __ANDROID__
     ::setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 5);
 #endif
@@ -643,6 +746,8 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
     int32_t prompt_tokens = 0;
     int32_t cached_tokens = 0;
     int32_t gen_tokens = 0;
+    bool have_decode_t0 = false;
+    auto t_decode_start = t0;
     std::string assistant_content;
 
     ThinkStreamParser parser(
@@ -735,6 +840,7 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
 
     const int32_t chunk_sz = std::max(1, config_.n_ubatch);
     bool decode_ok = true;
+    const ProcUsage u_prefill0 = readProcessUsage();
     const auto t_prefill = std::chrono::steady_clock::now();
     if (cb.on_progress) {
         cb.on_progress(0, cached_tokens, n_tok, 0.0);
@@ -760,6 +866,22 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
         }
     }
 
+    const double prefill_ms = std::max(1.0, std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t_prefill).count());
+    const ProcUsage u_prefill1 = readProcessUsage();
+    if (u_prefill0.ok && u_prefill1.ok) {
+        const int64_t du = u_prefill1.utime_ms - u_prefill0.utime_ms;
+        const int64_t ds = u_prefill1.stime_ms - u_prefill0.stime_ms;
+        const double cores_avg = static_cast<double>(du + ds) / prefill_ms;
+        const int32_t new_p = std::max(0, n_tok - cached_tokens);
+        MLOGI("PREFILL: %d tok (cache=%d) wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f repack=%d",
+              new_p, cached_tokens, prefill_ms, new_p * 1000.0 / prefill_ms,
+              u_prefill1.majflt - u_prefill0.majflt,
+              u_prefill1.minflt - u_prefill0.minflt,
+              du, ds, cores_avg, config_.repack_weights ? 1 : 0);
+    }
+
+    ProcUsage u_gen0;
     if (decode_ok && !cancel_flag_.load(std::memory_order_acquire)) {
         auto sparams = llama_sampler_chain_default_params();
         llama_sampler* smpl = llama_sampler_chain_init(sparams);
@@ -793,10 +915,15 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
                 parser.feedContent(std::string(piece_buf, static_cast<size_t>(n_ch)));
             }
             ++gen_tokens;
-            if (cb.on_progress && (gen_tokens == 1 || (gen_tokens % 4) == 0)) {
-                const double elapsed = std::max(1.0, std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - t0).count() - ttft_ms);
-                cb.on_progress(1, gen_tokens, max_gen, gen_tokens * 1000.0 / elapsed);
+            if (!have_decode_t0) {
+                // Inicia el cronometro real de decode tras emitir el primer token (evita pico falso ~20 tok/s)
+                t_decode_start = std::chrono::steady_clock::now();
+                u_gen0 = readProcessUsage();
+                have_decode_t0 = true;
+            } else if (cb.on_progress && (gen_tokens == 2 || (gen_tokens % 4) == 0)) {
+                const double dec_ms = std::max(1.0, std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t_decode_start).count());
+                cb.on_progress(1, gen_tokens, max_gen, (gen_tokens - 1) * 1000.0 / dec_ms);
             }
 
             llama_token next = tok;
@@ -809,6 +936,22 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
         llama_sampler_free(smpl);
     }
     parser.flush();
+
+    if (have_decode_t0 && gen_tokens >= 2) {
+        const double dec_ms = std::max(1.0, std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_decode_start).count());
+        const ProcUsage u_gen1 = readProcessUsage();
+        if (u_gen0.ok && u_gen1.ok) {
+            const int64_t du = u_gen1.utime_ms - u_gen0.utime_ms;
+            const int64_t ds = u_gen1.stime_ms - u_gen0.stime_ms;
+            const double cores_avg = static_cast<double>(du + ds) / dec_ms;
+            MLOGI("DECODE: %d tok wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f repack=%d",
+                  gen_tokens, dec_ms, (gen_tokens - 1) * 1000.0 / dec_ms,
+                  u_gen1.majflt - u_gen0.majflt,
+                  u_gen1.minflt - u_gen0.minflt,
+                  du, ds, cores_avg, config_.repack_weights ? 1 : 0);
+        }
+    }
 
     if (!assistant_content.empty()) {
         history_.push_back({"assistant", assistant_content});
@@ -836,7 +979,13 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
 
     const double total_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
-    const double gen_ms = std::max(1.0, total_ms - ttft_ms);
+    const double gen_ms = (have_decode_t0 && gen_tokens >= 2)
+        ? std::max(1.0, std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - t_decode_start).count())
+        : std::max(1.0, total_ms - ttft_ms);
+    const double tps = (have_decode_t0 && gen_tokens >= 2)
+        ? ((gen_tokens - 1) * 1000.0 / gen_ms)
+        : (gen_tokens > 0 ? (gen_tokens * 1000.0 / gen_ms) : 0.0);
 
     GenerationMetrics m;
     m.ttft_ms = ttft_ms;
@@ -844,7 +993,7 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
     m.prompt_tokens = prompt_tokens;
     m.cached_tokens = cached_tokens;
     m.generated_tokens = gen_tokens;
-    m.tokens_per_sec = gen_tokens > 0 ? (gen_tokens * 1000.0 / gen_ms) : 0.0;
+    m.tokens_per_sec = tps;
     m.cancelled = cancel_flag_.load(std::memory_order_acquire);
     m.used_gpu = (active_gpu_layers_ > 0);
 
