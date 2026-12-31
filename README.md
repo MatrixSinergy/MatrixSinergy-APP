@@ -1,6 +1,6 @@
-# MatrixSinergy App (Android Nativa · Zero-Copy Universal AI Loader)
+# MatrixSinergy App (Android nativa · Zero-Copy Universal AI Loader)
 
-Prototipo profesional en **Kotlin + Jetpack Compose + C++20/NDK (JNI)** diseñado para montar cualquier modelo IA (`.gguf` o `.pak` estilo Android Asset Delivery / OBB) con **`mmap` zero-copy**, gestión de memoria en **2 niveles** (`ForegroundService` + `onTrimMemory`), autodetección de CPU **big.LITTLE** y soporte opcional de GPU **Vulkan**.
+Aplicación Android independiente en **Kotlin + Jetpack Compose + C++20/NDK (JNI)** para cargar modelos IA (`.gguf` o `.pak`) con **`mmap` zero-copy**, gestión de memoria en dos niveles (`ForegroundService` + `onTrimMemory`), autodetección de CPU **big.LITTLE** y soporte opcional de GPU **Vulkan**. Este repositorio contiene el proyecto Android en su raíz.
 
 ## Arquitectura de módulos
 
@@ -19,11 +19,11 @@ Prototipo profesional en **Kotlin + Jetpack Compose + C++20/NDK (JNI)** diseñad
 ```bash
 cmake -S app/src/main/cpp -B build_native -G Ninja -DMATRIX_BUILD_TESTS=ON
 cmake --build build_native
-./build_native/test_native_core ~/assetpack_exp/coordinador-4b.pak
+./build_native/test_native_core /ruta/a/un-modelo.pak
 ```
 
 ## Compilar y descargar el APK ARM64
 
-- En **Android Studio**: abrir `MatrixSinergy-App/`, clonar `llama.cpp` en `third_party/llama.cpp` (opcional para inferencia completa) y ejecutar **Build APK**.
-- En **GitHub Actions**: `.github/workflows/build-apk.yml` compila en cada `push` a `main` que cambie `android-app/`; también se puede iniciar manualmente.
-- **Descarga directa**: [MatrixSinergy-arm64-debug.apk](https://github.com/MatrixSinergy/MatrixSinergy-CLI/releases/download/apk-latest/MatrixSinergy-arm64-debug.apk). El workflow actualiza este enlace al terminar cada compilación correcta. También conserva el APK como artefacto de Actions.
+- En **Android Studio**: abrir este repositorio, clonar `llama.cpp` en `third_party/llama.cpp` y ejecutar **Build APK**.
+- En **GitHub Actions**: `.github/workflows/build-apk.yml` compila en cada `push` a `main` que cambie `app/`, `build.gradle.kts` o `settings.gradle.kts`; también se puede iniciar manualmente.
+- **Descarga directa**: [MatrixSinergy-arm64-debug.apk](https://github.com/MatrixSinergy/MatrixSinergy-APP/releases/download/apk-latest/MatrixSinergy-arm64-debug.apk). El workflow actualiza el release `apk-latest` al terminar cada compilación correcta y conserva el APK como artefacto de Actions.
