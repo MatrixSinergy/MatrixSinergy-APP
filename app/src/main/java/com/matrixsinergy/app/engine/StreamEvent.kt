@@ -42,11 +42,11 @@ enum class PerfPreset(
     val nBatch: Int,
     val nUbatch: Int,
 ) {
-    CTX_2K("2K", "Ligero · 3-4 GB RAM", 2048, 256, 64),
-    CTX_4K("4K", "Equilibrado · 6 GB RAM", 4096, 512, 128),
-    CTX_8K("8K", "Amplio · Chats largos", 8192, 512, 128),
-    CTX_16K("16K", "Extendido · Documentos", 16384, 512, 128),
-    CTX_32K("32K", "Máximo · Depende del modelo", 32768, 512, 128),
+    CTX_2K("2K", "Ligero · 3-4 GB RAM", 2048, 512, 256),
+    CTX_4K("4K", "Equilibrado · 6 GB RAM", 4096, 512, 512),
+    CTX_8K("8K", "Amplio · Chats largos", 8192, 1024, 512),
+    CTX_16K("16K", "Extendido · Documentos", 16384, 1024, 512),
+    CTX_32K("32K", "Máximo · Depende del modelo", 32768, 1024, 512),
 }
 
 enum class GpuProfile(val layers: Int, val title: String, val subtitle: String) {
@@ -143,7 +143,7 @@ data class EngineSettings(
     val preset: PerfPreset = PerfPreset.CTX_4K,
     val nCtx: Int = 4096,
     val nBatch: Int = 512,
-    val nUbatch: Int = 128,
+    val nUbatch: Int = 512,
     val threadsOverride: Int = 0,
     val gpuProfile: GpuProfile = GpuProfile.CPU_ONLY,
     val repackWeights: Boolean = false,
