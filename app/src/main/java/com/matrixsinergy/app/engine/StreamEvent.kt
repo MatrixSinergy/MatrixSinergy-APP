@@ -113,7 +113,7 @@ fun defaultMultiAgentRoles(): List<AgentRoleConfig> = listOf(
         name = "Ejecutor",
         instructions = "Eres el Agente Ejecutor. Recibes el plan del Agente 1 y desarrollas la solución completa, código o comandos necesarios.",
         temperature = 0.25f,
-        maxTokens = 1024,
+        maxTokens = 1536,
         allowShell = true,
         allowWeb = true,
     ),
@@ -123,7 +123,7 @@ fun defaultMultiAgentRoles(): List<AgentRoleConfig> = listOf(
         name = "Revisor Final",
         instructions = "Eres el Agente Revisor. Verificas la solución del Agente 2, corriges cualquier error y entregas la respuesta final clara y directa al usuario.",
         temperature = 0.15f,
-        maxTokens = 768,
+        maxTokens = 1024,
         allowShell = false,
         allowWeb = false,
     ),
@@ -154,7 +154,7 @@ data class EngineSettings(
     val topP: Float = 0.90f,
     val topK: Int = 40,
     val repeatPenalty: Float = 1.10f,
-    val maxTokens: Int = 1024,
+    val maxTokens: Int = 2048,
     val systemPrompt: String = "Eres MatrixSinergy, un asistente claro, preciso y conciso en español.",
 )
 
