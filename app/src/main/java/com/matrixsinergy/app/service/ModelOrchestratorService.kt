@@ -13,6 +13,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.matrixsinergy.app.R
@@ -28,10 +29,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Servicio de supervivencia nativo (ForegroundService + PARTIAL_WAKE_LOCK + onTrimMemory):
+ * Servicio de persistencia nativo (ForegroundService + PARTIAL_WAKE_LOCK):
  *  - Mantiene prioridad alta de proceso Android sin permisos invasivos
  *  - Adquiere WakeLock de CPU solo mientras carga o genera texto
- *  - Orquesta reposo en 2 niveles (Nivel 1: Idle Sleep / Nivel 2: Cold Unload)
+ *  - Conserva el modelo montado como un juego: nunca auto-descarga en onTrimMemory ni por inactividad;
+ *    el usuario decide manualmente cuándo usar Reposo (Nivel 1) o Cold Sleep (Nivel 2).
  */
 class ModelOrchestratorService : Service() {
 
@@ -40,9 +42,6 @@ class ModelOrchestratorService : Service() {
         const val NOTIF_ID = 1001
         const val ACTION_STOP_GEN = "com.matrixsinergy.app.ACTION_STOP_GEN"
         const val ACTION_COLD_SLEEP = "com.matrixsinergy.app.ACTION_COLD_SLEEP"
-
-        private const val IDLE_SLEEP_MS = 30 * 60 * 1000L
-        private const val COLD_SLEEP_MS = 60 * 60 * 1000L
     }
 
     inner class LocalBinder : Binder() {
@@ -94,6 +93,9 @@ class ModelOrchestratorService : Service() {
             ACTION_COLD_SLEEP -> {
                 engine.unloadCold()
                 releaseWakeLock()
+                EngineHolder.activeModelFlow.value = null
+                EngineHolder.engineStateFlow.value = EngineState.COLD_UNLOADED
+                EngineHolder.statusBannerFlow.value = "Modelo descargado · Nivel 2 (Frío)"
                 updateNotification("Modelo descargado · Nivel 2 (Frío)")
             }
         }
@@ -130,43 +132,25 @@ class ModelOrchestratorService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            engine.unloadCold()
-            releaseWakeLock()
-            updateNotification("Liberado por presión de RAM · Nivel 2")
-        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            engine.sleepIdle()
-            releaseWakeLock()
-            updateNotification("Reposo por memoria baja · Nivel 1")
-        }
+        // Persistencia tipo juego: nunca llamamos unloadCold() ni sleepIdle() automaticamente.
+        // Los pesos mmap son file-backed (ANON bajo); el kernel ya reclama PageCache limpio
+        // bajo presion sin romper la sesion ni perder el modelo montado.
+        Log.i("MatrixService", "onTrimMemory level=$level state=${engine.getState().name} (modelo conservado)")
     }
 
     override fun onDestroy() {
         watchdogJob?.cancel()
         releaseWakeLock()
         engine.unloadCold()
+        EngineHolder.activeModelFlow.value = null
+        EngineHolder.engineStateFlow.value = EngineState.COLD_UNLOADED
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun startWatchdog() {
         watchdogJob?.cancel()
-        watchdogJob = serviceScope.launch {
-            while (true) {
-                delay(15_000L)
-                val idleFor = System.currentTimeMillis() - lastActivityMs
-                val st = engine.getState()
-                if (st == EngineState.READY_ACTIVE && idleFor >= IDLE_SLEEP_MS) {
-                    engine.sleepIdle()
-                    releaseWakeLock()
-                    updateNotification("Reposo corto · Nivel 1")
-                } else if (st == EngineState.IDLE_SLEEPING && idleFor >= COLD_SLEEP_MS) {
-                    engine.unloadCold()
-                    releaseWakeLock()
-                    updateNotification("Descargado en frío · Nivel 2")
-                }
-            }
-        }
+        watchdogJob = null
     }
 
     private fun ensureChannel() {

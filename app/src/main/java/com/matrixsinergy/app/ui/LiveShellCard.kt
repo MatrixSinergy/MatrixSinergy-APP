@@ -44,13 +44,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matrixsinergy.app.tools.ShellRunState
 import com.matrixsinergy.app.ui.theme.LocalMatrixPalette
+import com.matrixsinergy.app.ui.theme.MatrixMonoFont
 
 @Composable
 fun LiveToolCard(
@@ -74,18 +74,18 @@ fun LiveToolCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = pal.codeBg,
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Cabecera de estado y controles
+            // Cabecera de estado y controles (targets táctiles completos de 48.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(pal.card)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -107,31 +107,45 @@ fun LiveToolCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = statusColor.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
                     ) {
                         Text(
                             text = statusLabel,
                             color = statusColor,
-                            fontSize = 10.sp,
+                            fontFamily = MatrixMonoFont,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!msg.isWebTool && state == ShellRunState.RUNNING) {
-                        IconButton(onClick = onStop, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Outlined.Stop, contentDescription = "Detener proceso", tint = pal.error, modifier = Modifier.size(17.dp))
+                        IconButton(onClick = onStop) {
+                            Icon(
+                                Icons.Outlined.Stop,
+                                contentDescription = "Detener proceso",
+                                tint = pal.error,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                     if (!msg.isWebTool && (state == ShellRunState.COMPLETED || state == ShellRunState.FAILED || state == ShellRunState.STOPPED) && !msg.shellCommand.isNullOrBlank()) {
-                        IconButton(onClick = { onRerun(msg.shellCommand) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Volver a ejecutar", tint = pal.accent, modifier = Modifier.size(18.dp))
+                        IconButton(onClick = { onRerun(msg.shellCommand) }) {
+                            Icon(
+                                Icons.Outlined.PlayArrow,
+                                contentDescription = "Volver a ejecutar",
+                                tint = pal.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                     if (msg.shellLines.isNotEmpty()) {
@@ -140,9 +154,13 @@ fun LiveToolCard(
                                 val all = msg.shellLines.joinToString("\n") { it.text }
                                 clipboard.setText(AnnotatedString(all))
                             },
-                            modifier = Modifier.size(28.dp),
                         ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copiar salida", tint = pal.muted, modifier = Modifier.size(15.dp))
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = "Copiar salida",
+                                tint = pal.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
@@ -154,12 +172,12 @@ fun LiveToolCard(
                     text = if (msg.isWebTool) "WEB: ${msg.shellCommand}" else "$ ${msg.shellCommand}",
                     color = pal.accent,
                     fontSize = 12.5.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MatrixMonoFont,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
 
@@ -168,42 +186,46 @@ fun LiveToolCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = { onApprove(true) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = pal.accentStrong),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp),
                     ) {
                         Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Ejecutar", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Ejecutar", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
                         onClick = { onApprove(false) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         border = BorderStroke(1.dp, pal.error),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp),
                     ) {
                         Icon(Icons.Outlined.Close, contentDescription = null, tint = pal.error, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Rechazar", color = pal.error, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Rechazar", color = pal.error, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // Salida en vivo coloreada (stdout normal, stderr rojo, stdin en acento)
+            // Salida en vivo coloreada (stdout normal, stderr rojo, stdin en ámbar)
             if (msg.shellLines.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     msg.shellLines.forEach { line ->
@@ -217,7 +239,7 @@ fun LiveToolCard(
                             color = color,
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = MatrixMonoFont,
                         )
                     }
                 }
@@ -226,7 +248,7 @@ fun LiveToolCard(
                     text = msg.content,
                     color = pal.muted,
                     fontSize = 12.5.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
 
@@ -235,9 +257,9 @@ fun LiveToolCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     OutlinedTextField(
                         value = stdinText,
@@ -251,6 +273,8 @@ fun LiveToolCard(
                             unfocusedTextColor = pal.text,
                             focusedBorderColor = pal.accent,
                             unfocusedBorderColor = pal.border,
+                            focusedContainerColor = pal.surface,
+                            unfocusedContainerColor = pal.surface,
                         ),
                     )
                     IconButton(
@@ -260,9 +284,13 @@ fun LiveToolCard(
                                 stdinText = ""
                             }
                         },
-                        modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Enviar a stdin", tint = pal.accent)
+                        Icon(
+                            Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = "Enviar a stdin",
+                            tint = pal.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
@@ -272,8 +300,8 @@ fun LiveToolCard(
                     text = msg.stats,
                     color = pal.muted,
                     fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    fontFamily = MatrixMonoFont,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }

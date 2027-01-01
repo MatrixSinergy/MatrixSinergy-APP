@@ -22,12 +22,14 @@ data class MatrixPalette(
     val bg: Color,
     val surface: Color,
     val card: Color,
+    val cardElevated: Color,
     val userBubble: Color,
     val codeBg: Color,
     val accent: Color,
     val accentStrong: Color,
     val muted: Color,
     val border: Color,
+    val borderStrong: Color,
     val text: Color,
     val amber: Color,
     val error: Color,
@@ -35,15 +37,17 @@ data class MatrixPalette(
 )
 
 private val PaletteMatrix = MatrixPalette(
-    bg = Color(0xFF070B09),
-    surface = Color(0xFF0E1512),
-    card = Color(0xFF141F1A),
-    userBubble = Color(0xFF122C21),
-    codeBg = Color(0xFF0A100D),
+    bg = Color(0xFF060A08),
+    surface = Color(0xFF0D1511),
+    card = Color(0xFF131E19),
+    cardElevated = Color(0xFF182720),
+    userBubble = Color(0xFF123023),
+    codeBg = Color(0xFF090F0C),
     accent = Color(0xFF34D399),
     accentStrong = Color(0xFF10B981),
     muted = Color(0xFF83A492),
-    border = Color(0xFF213E30),
+    border = Color(0xFF1F3A2D),
+    borderStrong = Color(0xFF2E5944),
     text = Color(0xFFEEF7F2),
     amber = Color(0xFFF59E0B),
     error = Color(0xFFF87171),
@@ -53,36 +57,46 @@ private val PaletteMatrix = MatrixPalette(
 // Negro Puro OLED (#000000 real, sin gris simulado)
 private val PaletteOledBlack = MatrixPalette(
     bg = Color(0xFF000000),
-    surface = Color(0xFF030504),
-    card = Color(0xFF0C0F0E),
-    userBubble = Color(0xFF112119),
-    codeBg = Color(0xFF070908),
+    surface = Color(0xFF040605),
+    card = Color(0xFF0C100E),
+    cardElevated = Color(0xFF131A16),
+    userBubble = Color(0xFF10241A),
+    codeBg = Color(0xFF060807),
     accent = Color(0xFF34D399),
     accentStrong = Color(0xFF10B981),
     muted = Color(0xFF8C9E94),
     border = Color(0xFF1E2923),
+    borderStrong = Color(0xFF2C3E34),
     text = Color(0xFFFFFFFF),
     amber = Color(0xFFF59E0B),
     error = Color(0xFFF87171),
     isLight = false,
 )
 
-// Blanco Claro real (#FFFFFF limpio estilo Edge Gallery)
+// Blanco Claro real (#FFFFFF limpio con contraste alto)
 private val PaletteLight = MatrixPalette(
     bg = Color(0xFFFFFFFF),
-    surface = Color(0xFFF6F9F7),
-    card = Color(0xFFEDF3F0),
-    userBubble = Color(0xFFDEF3E8),
-    codeBg = Color(0xFFECF1EE),
+    surface = Color(0xFFF4F8F6),
+    card = Color(0xFFECF3EF),
+    cardElevated = Color(0xFFE3ECE7),
+    userBubble = Color(0xFFD7F2E4),
+    codeBg = Color(0xFFE8EFEA),
     accent = Color(0xFF059669),
     accentStrong = Color(0xFF047857),
-    muted = Color(0xFF51665B),
-    border = Color(0xFFD2E0D9),
-    text = Color(0xFF0E1712),
+    muted = Color(0xFF4D6357),
+    border = Color(0xFFCDE0D6),
+    borderStrong = Color(0xFF9FBFAE),
+    text = Color(0xFF0B1510),
     amber = Color(0xFFD97706),
     error = Color(0xFFDC2626),
     isLight = true,
 )
+
+fun paletteForTheme(mode: AppThemeMode): MatrixPalette = when (mode) {
+    AppThemeMode.MATRIX -> PaletteMatrix
+    AppThemeMode.OLED_BLACK -> PaletteOledBlack
+    AppThemeMode.LIGHT -> PaletteLight
+}
 
 val LocalMatrixPalette = staticCompositionLocalOf { PaletteMatrix }
 
@@ -102,11 +116,7 @@ fun MatrixTheme(
     mode: AppThemeMode = AppThemeMode.MATRIX,
     content: @Composable () -> Unit,
 ) {
-    val pal = when (mode) {
-        AppThemeMode.MATRIX -> PaletteMatrix
-        AppThemeMode.OLED_BLACK -> PaletteOledBlack
-        AppThemeMode.LIGHT -> PaletteLight
-    }
+    val pal = paletteForTheme(mode)
 
     val scheme = if (pal.isLight) {
         lightColorScheme(

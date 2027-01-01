@@ -9,10 +9,10 @@ import com.matrixsinergy.app.engine.defaultMultiAgentRoles
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class AppThemeMode(val key: String, val label: String) {
-    MATRIX("matrix", "Matrix Oscuro"),
-    OLED_BLACK("oled", "Negro Puro"),
-    LIGHT("light", "Blanco Claro");
+enum class AppThemeMode(val key: String, val label: String, val shortLabel: String) {
+    MATRIX("matrix", "Matrix Oscuro", "Matrix"),
+    OLED_BLACK("oled", "Negro Puro", "OLED"),
+    LIGHT("light", "Blanco Claro", "Claro");
 
     companion object {
         fun fromKey(k: String?): AppThemeMode =
@@ -120,6 +120,23 @@ object AppPrefs {
     fun isRepackTurboEnabled(context: Context): Boolean = sp(context).getBoolean("repack_turbo_neon", false)
     fun setRepackTurboEnabled(context: Context, v: Boolean) {
         sp(context).edit().putBoolean("repack_turbo_neon", v).apply()
+    }
+
+    fun getKvType(context: Context): String {
+        val raw = sp(context).getString("kv_type", "q4_0") ?: "q4_0"
+        return if (raw in setOf("q4_0", "q8_0", "f16")) raw else "q4_0"
+    }
+
+    fun setKvType(context: Context, kvType: String) {
+        val safe = if (kvType in setOf("q4_0", "q8_0", "f16")) kvType else "q4_0"
+        sp(context).edit().putString("kv_type", safe).apply()
+    }
+
+    fun getThreadsOverride(context: Context): Int =
+        sp(context).getInt("threads_override", 0).coerceIn(0, 16)
+
+    fun setThreadsOverride(context: Context, threads: Int) {
+        sp(context).edit().putInt("threads_override", threads.coerceIn(0, 16)).apply()
     }
 
     fun markGpuProbePending(context: Context, pending: Boolean) {
