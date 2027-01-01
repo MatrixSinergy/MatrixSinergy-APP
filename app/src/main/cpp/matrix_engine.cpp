@@ -116,12 +116,15 @@ struct BatchParams {
 };
 
 // Evita que presets antiguos o valores conservadores (ubatch=64/128) multipliquen
-// lecturas de pesos en prefill. Coste extra en ANON: ~10-35 MB de buffer de computo.
+// lecturas de pesos en prefill. Garantiza siempre n_ubatch <= n_batch <= n_ctx.
 BatchParams effectiveBatchParams(const EngineConfig& cfg) {
     const ProcMemMb mem = readProcMemMb();
+    const int32_t ctx_cap = std::max(64, cfg.n_ctx);
     const int32_t min_ubatch = (mem.total_mb >= 6000) ? 512 : 256;
-    const int32_t ubatch = std::clamp(std::max(cfg.n_ubatch, min_ubatch), 64, 1024);
-    const int32_t batch = std::clamp(std::max(cfg.n_batch, ubatch), ubatch, 1024);
+    const int32_t ubatch_cap = std::min(512, ctx_cap);
+    const int32_t ubatch = std::clamp(std::max(cfg.n_ubatch, min_ubatch), 64, ubatch_cap);
+    const int32_t batch_cap = std::min(1024, ctx_cap);
+    const int32_t batch = std::clamp(std::max(cfg.n_batch, ubatch), ubatch, batch_cap);
     return BatchParams{batch, ubatch};
 }
 
@@ -690,13 +693,13 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         ? std::min(config_.threads_override, topology_.total_cores)
         : topology_.recommended_gen_threads;
     const int32_t batch_t = std::max(gen_t, topology_.recommended_batch_threads);
-    const BatchParams bp = effectiveBatchParams(config_);
+    BatchParams bp = effectiveBatchParams(config_);
 
-    auto initWith = [&](ggml_type kv_t, llama_flash_attn_type fa_t) -> llama_context* {
+    auto initWith = [&](ggml_type kv_t, llama_flash_attn_type fa_t, BatchParams cur_bp) -> llama_context* {
         llama_context_params cparams = llama_context_default_params();
         cparams.n_ctx = static_cast<uint32_t>(config_.n_ctx);
-        cparams.n_batch = static_cast<uint32_t>(bp.n_batch);
-        cparams.n_ubatch = static_cast<uint32_t>(bp.n_ubatch);
+        cparams.n_batch = static_cast<uint32_t>(cur_bp.n_batch);
+        cparams.n_ubatch = static_cast<uint32_t>(cur_bp.n_ubatch);
         cparams.n_seq_max = 1;
         cparams.n_threads = gen_t;
         cparams.n_threads_batch = batch_t;
@@ -719,10 +722,18 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
     const char* active_kv_label = config_.kv_type.c_str();
     int active_fa_flag = config_.flash_attn ? 1 : 0;
 
-    ctx_ = initWith(req_kv, req_fa);
+    ctx_ = initWith(req_kv, req_fa, bp);
+    if (ctx_ == nullptr && (bp.n_batch > 512 || bp.n_ubatch > 256)) {
+        const BatchParams safe_bp{std::min(512, std::max(64, config_.n_ctx)),
+                                  std::min(256, std::max(64, config_.n_ctx))};
+        MLOGE("Contexto con batch=%d ubatch=%d fallo; reintentando con batch=%d ubatch=%d...",
+              bp.n_batch, bp.n_ubatch, safe_bp.n_batch, safe_bp.n_ubatch);
+        ctx_ = initWith(req_kv, req_fa, safe_bp);
+        if (ctx_ != nullptr) bp = safe_bp;
+    }
     if (ctx_ == nullptr && (req_kv != GGML_TYPE_F16 || req_fa != LLAMA_FLASH_ATTN_TYPE_AUTO)) {
         MLOGE("Contexto con KV %s fallo; reintentando con KV F16 + flash_attn AUTO...", config_.kv_type.c_str());
-        ctx_ = initWith(GGML_TYPE_F16, LLAMA_FLASH_ATTN_TYPE_AUTO);
+        ctx_ = initWith(GGML_TYPE_F16, LLAMA_FLASH_ATTN_TYPE_AUTO, bp);
         active_kv_label = "f16(fallback)";
         active_fa_flag = 2; // auto
     }
@@ -762,9 +773,9 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         }
     }
     kv_tokens_.clear();
-    MLOGI("Contexto listo: ctx=%d batch=%d ubatch=%d gen_t=%d batch_t=%d poll_b=100 repack=%d kv=%s fa=%d",
-          config_.n_ctx, bp.n_batch, bp.n_ubatch, gen_t, batch_t,
-          config_.repack_weights ? 1 : 0, active_kv_label, active_fa_flag);
+    MLOGI("Contexto listo: ctx=%d train_ctx=%d batch=%d ubatch=%d gen_t=%d batch_t=%d poll_b=100 repack=%d kv=%s fa=%d max_tok=%d",
+          config_.n_ctx, model_train_ctx_, bp.n_batch, bp.n_ubatch, gen_t, batch_t,
+          config_.repack_weights ? 1 : 0, active_kv_label, active_fa_flag, config_.max_tokens);
     return true;
 }
 #endif
@@ -1117,7 +1128,12 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
             if (cb.on_error) cb.on_error("Error tokenizando el prompt");
             return false;
         }
-        if (n_tok > (config_.n_ctx * 8) / 10 && history_.size() > 2) {
+        // Reserva espacio para respuesta + <think> antes de truncar turnos antiguos del historial.
+        const int32_t gen_reserve = std::clamp(
+            config_.max_tokens, 256, std::max(256, config_.n_ctx / 2));
+        const int32_t prompt_cap = std::max(
+            config_.n_ctx / 2, config_.n_ctx - gen_reserve - 16);
+        if (n_tok > prompt_cap && history_.size() > 2) {
             history_.erase(history_.begin(), history_.begin() + 2);
             continue;
         }
@@ -1154,8 +1170,9 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
     cached_tokens = static_cast<int32_t>(common);
 
     const BatchParams bp = effectiveBatchParams(config_);
-    const int32_t chunk_sz = std::max(1, bp.n_batch);
+    const int32_t chunk_sz = std::max(1, std::min(bp.n_batch, static_cast<int32_t>(llama_n_batch(ctx_))));
     bool decode_ok = true;
+    int prefill_rc = 0;
     const ProcUsage u_prefill0 = readProcessUsage();
     const auto t_prefill = std::chrono::steady_clock::now();
     if (cb.on_progress) {
@@ -1168,8 +1185,12 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
         }
         const int32_t n_cur = std::min(chunk_sz, n_tok - i);
         llama_batch batch = llama_batch_get_one(tokens.data() + i, n_cur);
-        if (llama_decode(ctx_, batch) != 0) {
+        const int rc = llama_decode(ctx_, batch);
+        if (rc != 0) {
+            prefill_rc = rc;
             decode_ok = false;
+            MLOGE("PREFILL ERROR: rc=%d pos=%d/%d n_cur=%d chunk=%d n_ctx=%d",
+                  rc, i, n_tok, n_cur, chunk_sz, config_.n_ctx);
             break;
         }
         kv_tokens_.insert(kv_tokens_.end(), tokens.begin() + i, tokens.begin() + i + n_cur);
@@ -1203,6 +1224,9 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
 #endif
 
     ProcUsage u_gen0;
+    const char* stop_reason = prefill_rc != 0 ? "prefill_err" : "cancelled";
+    int decode_rc = prefill_rc;
+    int32_t max_gen_used = 0;
     if (decode_ok && !cancel_flag_.load(std::memory_order_acquire)) {
         auto sparams = llama_sampler_chain_default_params();
         llama_sampler* smpl = llama_sampler_chain_init(sparams);
@@ -1222,14 +1246,22 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
         }
 
         char piece_buf[256];
-        const int32_t max_gen = std::min(
-            std::max(1, config_.max_tokens),
-            std::max(1, config_.n_ctx - static_cast<int32_t>(kv_tokens_.size()) - 4));
+        const int32_t ctx_room = std::max(1, config_.n_ctx - static_cast<int32_t>(kv_tokens_.size()) - 4);
+        const int32_t cfg_max = std::max(1, config_.max_tokens);
+        const int32_t max_gen = std::min(cfg_max, ctx_room);
+        max_gen_used = max_gen;
+        stop_reason = (ctx_room < cfg_max) ? "ctx_limit" : "max_tokens";
 
         for (int32_t step = 0; step < max_gen; ++step) {
-            if (cancel_flag_.load(std::memory_order_acquire)) break;
+            if (cancel_flag_.load(std::memory_order_acquire)) {
+                stop_reason = "cancel";
+                break;
+            }
             const llama_token tok = llama_sampler_sample(smpl, ctx_, -1);
-            if (llama_vocab_is_eog(vocab, tok)) break;
+            if (llama_vocab_is_eog(vocab, tok)) {
+                stop_reason = "eog";
+                break;
+            }
 
             int32_t n_ch = llama_token_to_piece(vocab, tok, piece_buf, sizeof(piece_buf), 0, true);
             if (n_ch > 0) {
@@ -1248,7 +1280,12 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
 
             llama_token next = tok;
             llama_batch next_batch = llama_batch_get_one(&next, 1);
-            if (llama_decode(ctx_, next_batch) != 0) {
+            const int rc = llama_decode(ctx_, next_batch);
+            if (rc != 0) {
+                decode_rc = rc;
+                stop_reason = "decode_err";
+                MLOGE("DECODE ERROR: rc=%d step=%d/%d kv=%zu n_ctx=%d",
+                      rc, step + 1, max_gen, kv_tokens_.size(), config_.n_ctx);
                 break;
             }
             kv_tokens_.push_back(tok);
@@ -1265,12 +1302,27 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
             const int64_t du = u_gen1.utime_ms - u_gen0.utime_ms;
             const int64_t ds = u_gen1.stime_ms - u_gen0.stime_ms;
             const double cores_avg = static_cast<double>(du + ds) / dec_ms;
-            MLOGI("DECODE: %d tok wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f repack=%d",
+            MLOGI("DECODE: %d tok wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f stop=%s rc=%d max_gen=%d max_tok=%d kv=%zu ctx=%d repack=%d",
                   gen_tokens, dec_ms, (gen_tokens - 1) * 1000.0 / dec_ms,
                   u_gen1.majflt - u_gen0.majflt,
                   u_gen1.minflt - u_gen0.minflt,
-                  du, ds, cores_avg, config_.repack_weights ? 1 : 0);
+                  du, ds, cores_avg, stop_reason, decode_rc,
+                  max_gen_used, config_.max_tokens, kv_tokens_.size(), config_.n_ctx,
+                  config_.repack_weights ? 1 : 0);
         }
+    } else {
+        MLOGI("DECODE END: %d tok stop=%s rc=%d max_gen=%d max_tok=%d kv=%zu ctx=%d",
+              gen_tokens, stop_reason, decode_rc, max_gen_used, config_.max_tokens,
+              kv_tokens_.size(), config_.n_ctx);
+    }
+
+    if (prefill_rc != 0 && !cancel_flag_.load(std::memory_order_acquire)) {
+        if (!history_.empty()) history_.pop_back();
+        state_.store(EngineState::ReadyActive, std::memory_order_release);
+        if (cb.on_error) {
+            cb.on_error("Error en prefill (llama_decode rc=" + std::to_string(prefill_rc) + ")");
+        }
+        return false;
     }
 
     if (!assistant_content.empty()) {
