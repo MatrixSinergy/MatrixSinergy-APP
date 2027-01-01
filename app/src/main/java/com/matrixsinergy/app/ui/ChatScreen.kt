@@ -35,29 +35,35 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -75,14 +81,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,27 +102,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.heightIn
 import com.matrixsinergy.app.engine.AgentMode
 import com.matrixsinergy.app.engine.AttachmentItem
-import com.matrixsinergy.app.engine.EngineSettings
 import com.matrixsinergy.app.engine.EngineState
-import com.matrixsinergy.app.engine.GpuProfile
-import com.matrixsinergy.app.engine.PerfPreset
-import com.matrixsinergy.app.engine.ToolApprovalPolicy
-import com.matrixsinergy.app.storage.AppThemeMode
-import com.matrixsinergy.app.storage.LocalAssetPack
+import com.matrixsinergy.app.storage.ChatRepository
+import com.matrixsinergy.app.storage.SavedChatSummary
 import com.matrixsinergy.app.ui.theme.LocalMatrixPalette
 import com.matrixsinergy.app.ui.theme.MatrixDisplayFont
 import com.matrixsinergy.app.ui.theme.MatrixMonoFont
@@ -239,6 +234,13 @@ fun ChatScreen(
                     vm.coldSleep()
                     scope.launch { drawerState.close() }
                 },
+                onViewSavedChat = { chat ->
+                    scope.launch { drawerState.close() }
+                    vm.openSavedChatPreview(chat)
+                },
+                onDeleteSavedChat = { chat ->
+                    vm.deleteSavedChat(chat)
+                },
             )
         }
     ) {
@@ -323,6 +325,7 @@ fun ChatScreen(
                             ui = ui,
                             onPickModel = onPickModel,
                             onOpenAssets = { showAssetsSheet = true },
+                            onOpenSavedChats = { showAppSettings = true },
                             onQuickPrompt = { prompt -> input = prompt },
                             modifier = Modifier.weight(1f),
                         )
@@ -396,13 +399,18 @@ fun ChatScreen(
             EngineSettingsSheet(
                 ui = ui,
                 onSelectPreset = { vm.selectPreset(it) },
+                onSelectKvType = { vm.setKvType(it) },
                 onSelectGpuProfile = { vm.setGpuProfile(it) },
+                onChangeThreads = { vm.setThreadsOverride(it) },
                 onToggleRepackTurbo = { vm.setRepackTurbo(it) },
                 onUpdateSettings = { vm.updateSettings(it) },
+                onResetEngine = { vm.resetEngineSettings() },
                 onReloadModel = {
                     showEngineSettings = false
                     vm.reloadActiveModel()
                 },
+                onIdleSleep = { vm.idleSleep() },
+                onColdSleep = { vm.coldSleep() },
                 onClose = { showEngineSettings = false },
             )
         }
@@ -438,6 +446,9 @@ fun ChatScreen(
                 onSelectApprovalPolicy = { vm.setToolApprovalPolicy(it) },
                 onToggleAutoTts = { vm.setAutoTtsEnabled(it) },
                 onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                onViewSavedChat = { vm.openSavedChatPreview(it) },
+                onDeleteSavedChat = { vm.deleteSavedChat(it) },
+                onDeleteAllSavedChats = { vm.deleteAllSavedChats() },
                 onClose = { showAppSettings = false },
             )
         }
@@ -466,6 +477,17 @@ fun ChatScreen(
                 onClose = { showAssetsSheet = false },
             )
         }
+    }
+
+    ui.viewingSavedChat?.let { preview ->
+        val activeKey = ui.activeModel?.displayName?.let { ChatRepository.keyForModel(it) }
+        val isActive = activeKey != null && activeKey == preview.summary.modelKey
+        SavedChatViewerDialog(
+            preview = preview,
+            isActiveModel = isActive,
+            onDelete = { vm.deleteSavedChat(it) },
+            onClose = { vm.closeSavedChatPreview() },
+        )
     }
 }
 
@@ -801,9 +823,17 @@ private fun AppNavigationDrawer(
     onOpenMultiAgentStudio: () -> Unit,
     onIdleSleep: () -> Unit,
     onColdSleep: () -> Unit,
+    onViewSavedChat: (SavedChatSummary) -> Unit,
+    onDeleteSavedChat: (SavedChatSummary) -> Unit,
 ) {
     val pal = LocalMatrixPalette.current
+    val activeKey = ui.activeModel?.displayName?.let { ChatRepository.keyForModel(it) }
+    var pendingDeleteChat by remember { mutableStateOf<SavedChatSummary?>(null) }
+
     val itemColors = NavigationDrawerItemDefaults.colors(
+        selectedContainerColor = pal.accent.copy(alpha = 0.14f),
+        selectedTextColor = pal.accent,
+        selectedIconColor = pal.accent,
         unselectedContainerColor = Color.Transparent,
         unselectedTextColor = pal.text,
         unselectedIconColor = pal.accent,
@@ -812,7 +842,7 @@ private fun AppNavigationDrawer(
     ModalDrawerSheet(
         drawerContainerColor = pal.surface,
         drawerContentColor = pal.text,
-        modifier = Modifier.widthIn(max = 310.dp),
+        modifier = Modifier.widthIn(max = 316.dp),
     ) {
         Column(
             modifier = Modifier
@@ -826,14 +856,14 @@ private fun AppNavigationDrawer(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = pal.card,
-                border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.25f)),
+                border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.28f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -841,9 +871,10 @@ private fun AppNavigationDrawer(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(pal.accent.copy(alpha = 0.16f)),
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(pal.accent.copy(alpha = 0.16f))
+                                .border(1.dp, pal.accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
@@ -855,10 +886,15 @@ private fun AppNavigationDrawer(
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BadgePill(
+                            text = if (ui.activeModel != null) "ACTIVO" else "LIBRE",
+                            color = if (ui.activeModel != null) pal.accent else pal.muted,
                         )
                     }
                     Text(
-                        text = "v0.8.0 · Asset Zero-Copy · Multi-Agente",
+                        text = "Asset Zero-Copy · KV ${ui.settings.kvType} · ctx ${ui.settings.nCtx}",
                         color = pal.accent,
                         fontFamily = MatrixMonoFont,
                         fontSize = 10.5.sp,
@@ -880,6 +916,7 @@ private fun AppNavigationDrawer(
                 selected = false,
                 onClick = onNewChat,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_new_chat"),
             )
             NavigationDrawerItem(
                 label = {
@@ -887,9 +924,10 @@ private fun AppNavigationDrawer(
                     Text(if (active) "Estudio Multi-Agente (Activo)" else "Estudio Multi-Agente")
                 },
                 icon = { Icon(Icons.Outlined.Groups, contentDescription = null) },
-                selected = false,
+                selected = ui.settings.agentMode == AgentMode.MULTI_AGENT,
                 onClick = onOpenMultiAgentStudio,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_multi_agent"),
             )
             NavigationDrawerItem(
                 label = { Text("Abrir modelo (.pak / .gguf)") },
@@ -897,6 +935,7 @@ private fun AppNavigationDrawer(
                 selected = false,
                 onClick = onPickModel,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_pick_model"),
             )
             NavigationDrawerItem(
                 label = { Text("Biblioteca Asset Packs (${ui.assetPacks.size})") },
@@ -904,6 +943,7 @@ private fun AppNavigationDrawer(
                 selected = false,
                 onClick = onOpenAssets,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_assets"),
             )
             NavigationDrawerItem(
                 label = { Text("Ajustes del Motor Asset") },
@@ -911,13 +951,15 @@ private fun AppNavigationDrawer(
                 selected = false,
                 onClick = onOpenEngineSettings,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_engine_settings"),
             )
             NavigationDrawerItem(
-                label = { Text("Ajustes de la App y Temas") },
+                label = { Text("Ajustes de Usuario y Chats") },
                 icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                 selected = false,
                 onClick = onOpenAppSettings,
                 colors = itemColors,
+                modifier = Modifier.testTag("drawer_app_settings"),
             )
 
             if (ui.activeModel != null) {
@@ -927,31 +969,43 @@ private fun AppNavigationDrawer(
                 Text(
                     text = "ENERGÍA DEL MODELO",
                     color = pal.muted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = MatrixMonoFont,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
                         onClick = onIdleSleep,
-                        modifier = Modifier.weight(1f),
-                        border = BorderStroke(1.dp, pal.border),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        border = BorderStroke(1.dp, pal.borderStrong),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     ) {
-                        Text("Reposo N1", color = pal.text, fontSize = 12.sp)
+                        Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = pal.amber, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reposo N1", color = pal.text, fontSize = 11.5.sp, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onColdSleep,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         border = BorderStroke(1.dp, pal.error.copy(alpha = 0.6f)),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     ) {
-                        Text("Descargar", color = pal.error, fontSize = 12.sp)
+                        Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, tint = pal.error, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Descargar", color = pal.error, fontSize = 11.5.sp, maxLines = 1)
                     }
                 }
             }
@@ -959,40 +1013,116 @@ private fun AppNavigationDrawer(
             if (ui.savedChats.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = pal.border)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "CHATS GUARDADOS POR MODELO",
-                    color = pal.muted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                )
-                ui.savedChats.take(12).forEach { chat ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = chat.modelName,
-                            color = pal.text,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${chat.messageCount} mensajes guardados",
-                            color = pal.muted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "CHATS GUARDADOS (${ui.savedChats.size})",
+                        color = pal.muted,
+                        fontFamily = MatrixMonoFont,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    TextButton(onClick = onOpenAppSettings) {
+                        Text("Gestionar", color = pal.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ui.savedChats.take(10).forEach { chat ->
+                        val isActive = activeKey != null && activeKey == chat.modelKey
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = pal.card,
+                            border = BorderStroke(1.dp, if (isActive) pal.accent.copy(alpha = 0.5f) else pal.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onViewSavedChat(chat) }
+                                .testTag("drawer_saved_chat_${chat.modelKey}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = chat.modelName,
+                                        color = if (isActive) pal.accent else pal.text,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${chat.messageCount} msgs · ${formatBytesCompact(chat.sizeBytes)}",
+                                        color = pal.muted,
+                                        fontFamily = MatrixMonoFont,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { pendingDeleteChat = chat },
+                                    modifier = Modifier.testTag("drawer_delete_chat_${chat.modelKey}"),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Eliminar chat de ${chat.modelName}",
+                                        tint = pal.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteChat?.let { chat ->
+        val isActive = activeKey != null && activeKey == chat.modelKey
+        AlertDialog(
+            onDismissRequest = { pendingDeleteChat = null },
+            containerColor = pal.surface,
+            title = { Text("Eliminar chat guardado", color = pal.text, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = buildString {
+                        append("¿Eliminar el chat guardado de \"${chat.modelName}\" (${chat.messageCount} mensajes)?")
+                        if (isActive) append("\n\nTambién se limpiará el chat activo en pantalla.")
+                    },
+                    color = pal.muted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSavedChat(chat)
+                        pendingDeleteChat = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.error),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteChat = null }) {
+                    Text("Cancelar", color = pal.text)
+                }
+            },
+        )
     }
 }
 
@@ -1079,7 +1209,7 @@ private fun EdgeGalleryMessageItem(
                                 text = msg.liveProgress,
                                 color = pal.amber,
                                 fontSize = 10.5.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MatrixMonoFont,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1167,7 +1297,7 @@ private fun EdgeGalleryMessageItem(
                     text = msg.liveProgress.ifEmpty { "Preparando tokens..." },
                     color = pal.muted,
                     fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MatrixMonoFont,
                 )
             }
 
@@ -1189,7 +1319,7 @@ private fun EdgeGalleryMessageItem(
                     text = msg.stats,
                     color = pal.muted,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MatrixMonoFont,
                 )
             }
         }
@@ -1201,6 +1331,7 @@ private fun EmptyGalleryState(
     ui: ChatUiState,
     onPickModel: () -> Unit,
     onOpenAssets: () -> Unit,
+    onOpenSavedChats: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1314,7 +1445,7 @@ private fun EmptyGalleryState(
                     .widthIn(max = 380.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
-                listOf("mmap 4KB", "KV q4_0", "big.LITTLE").forEach { tag ->
+                listOf("mmap 4KB", "KV ${ui.settings.kvType}", "big.LITTLE").forEach { tag ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = pal.surface,
@@ -1357,12 +1488,34 @@ private fun EmptyGalleryState(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
-                    border = BorderStroke(1.dp, pal.border),
+                    border = BorderStroke(1.dp, pal.borderStrong),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
                     Text("Asset Packs", color = pal.text, fontSize = 13.5.sp)
+                }
+            }
+            if (ui.savedChats.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onOpenSavedChats,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 380.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("empty_state_saved_chats_button"),
+                    border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Outlined.Forum, contentDescription = null, tint = pal.accent, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = "Ver o borrar chats guardados (${ui.savedChats.size})",
+                        color = pal.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         } else {
@@ -1745,7 +1898,7 @@ private fun ProgressCard(
                     color = pal.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MatrixMonoFont,
                 )
             }
             LinearProgressIndicator(
@@ -1778,485 +1931,3 @@ private fun ProgressCard(
     }
 }
 
-@Composable
-private fun EngineSettingsSheet(
-    ui: ChatUiState,
-    onSelectPreset: (PerfPreset) -> Unit,
-    onSelectGpuProfile: (GpuProfile) -> Unit,
-    onToggleRepackTurbo: (Boolean) -> Unit,
-    onUpdateSettings: ((EngineSettings) -> EngineSettings) -> Unit,
-    onReloadModel: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val pal = LocalMatrixPalette.current
-    val s = ui.settings
-    var sysPrompt by remember(s.systemPrompt) { mutableStateOf(s.systemPrompt) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Ajustes del Motor (Chat Individual)", color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = "Zero-Copy Asset (KV q4_0, Flash-Attn, streaming secuencial). Para roles encadenados usa 'Estudio Multi-Agente' en el menú.",
-            color = pal.muted,
-            fontSize = 12.sp,
-        )
-
-        // Ventana de contexto 2K..32K
-        Text("Ventana de contexto (limitada al máximo del modelo)", color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PerfPreset.entries.forEach { preset ->
-                val selected = s.nCtx == preset.nCtx
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) pal.accent.copy(alpha = 0.2f) else pal.card,
-                    border = BorderStroke(1.dp, if (selected) pal.accent else pal.border),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectPreset(preset) },
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(preset.title, color = if (selected) pal.accent else pal.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(preset.subtitle, color = pal.muted, fontSize = 10.sp)
-                    }
-                }
-            }
-        }
-
-        // Perfil GPU Vulkan Híbrido (con prueba aislada anti-crash en subproceso)
-        Text("Aceleración CPU / GPU Vulkan (Prueba segura anti-crash)", color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            text = "Estado GPU: ${ui.gpuProbeStatus}",
-            color = pal.muted,
-            fontSize = 11.5.sp,
-            fontFamily = FontFamily.Monospace,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            GpuProfile.entries.forEach { prof ->
-                val selected = s.gpuProfile == prof
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) pal.accent.copy(alpha = 0.2f) else pal.card,
-                    border = BorderStroke(1.dp, if (selected) pal.accent else pal.border),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectGpuProfile(prof) },
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(prof.title, color = if (selected) pal.accent else pal.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        Text(prof.subtitle, color = pal.muted, fontSize = 10.sp)
-                    }
-                }
-            }
-        }
-
-        // Modo Asset: Zero-Copy Puro vs Turbo NEON (Repack ARM64 con caché file-backed)
-        ToggleRow(
-            title = "Turbo NEON (Repack ARM64 · caché Asset)",
-            subtitle = if (s.repackWeights) {
-                "Activo: acelera sobre todo prefill/TTFT (hasta 2×) usando caché file-backed .mrpk sin duplicar pesos en RAM anónima"
-            } else {
-                "Zero-Copy Puro: lectura directa del .pak/.gguf sin archivo caché adicional en disco"
-            },
-            checked = s.repackWeights,
-            onCheckedChange = onToggleRepackTurbo,
-        )
-
-        if (ui.activeModel != null) {
-            val needsReload = ui.activeModel.nCtx != s.nCtx ||
-                ui.activeModel.gpuLayers != s.gpuProfile.layers ||
-                ui.activeModel.repackWeights != s.repackWeights
-            if (needsReload) {
-                Button(
-                    onClick = onReloadModel,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accentStrong),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Aplicar cambios y recargar modelo", color = Color.White)
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Modo Razonamiento (Thinking)", color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text("Muestra el proceso de pensamiento en modelos compatibles", color = pal.muted, fontSize = 11.5.sp)
-            }
-            Switch(
-                checked = s.enableThinking,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(enableThinking = v) } },
-                colors = SwitchDefaults.colors(checkedTrackColor = pal.accentStrong),
-            )
-        }
-
-        SettingSlider(
-            label = "Temperatura",
-            valueText = "%.2f".format(s.temperature),
-            value = s.temperature,
-            range = 0f..1.5f,
-            onChange = { v -> onUpdateSettings { it.copy(temperature = v) } },
-        )
-        SettingSlider(
-            label = "Top-P",
-            valueText = "%.2f".format(s.topP),
-            value = s.topP,
-            range = 0.1f..1.0f,
-            onChange = { v -> onUpdateSettings { it.copy(topP = v) } },
-        )
-        SettingSlider(
-            label = "Top-K",
-            valueText = "${s.topK}",
-            value = s.topK.toFloat(),
-            range = 1f..100f,
-            onChange = { v -> onUpdateSettings { it.copy(topK = v.roundToInt()) } },
-        )
-        SettingSlider(
-            label = "Penalización repetición",
-            valueText = "%.2f".format(s.repeatPenalty),
-            value = s.repeatPenalty,
-            range = 1.0f..1.5f,
-            onChange = { v -> onUpdateSettings { it.copy(repeatPenalty = v) } },
-        )
-        SettingSlider(
-            label = "Máximo de tokens de respuesta",
-            valueText = "${s.maxTokens}",
-            value = s.maxTokens.toFloat(),
-            range = 128f..4096f,
-            onChange = { v -> onUpdateSettings { it.copy(maxTokens = (v / 64f).roundToInt() * 64) } },
-        )
-
-        OutlinedTextField(
-            value = sysPrompt,
-            onValueChange = {
-                sysPrompt = it
-                onUpdateSettings { st -> st.copy(systemPrompt = it) }
-            },
-            label = { Text("System Prompt", color = pal.muted) },
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 4,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = pal.text,
-                unfocusedTextColor = pal.text,
-                focusedBorderColor = pal.accent,
-                unfocusedBorderColor = pal.border,
-            ),
-        )
-
-        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
-            Text("Cerrar", color = pal.accent)
-        }
-    }
-}
-
-@Composable
-private fun AppSettingsSheet(
-    ui: ChatUiState,
-    onSelectTheme: (AppThemeMode) -> Unit,
-    onToggleWeb: (Boolean) -> Unit,
-    onToggleShell: (Boolean) -> Unit,
-    onSelectApprovalPolicy: (ToolApprovalPolicy) -> Unit,
-    onToggleAutoTts: (Boolean) -> Unit,
-    onRequestBatteryUnrestricted: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val pal = LocalMatrixPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Ajustes de la App y Herramientas", color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Palette, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Tema visual", color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AppThemeMode.entries.forEach { mode ->
-                val selected = ui.themeMode == mode
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) pal.accent.copy(alpha = 0.2f) else pal.card,
-                    border = BorderStroke(1.dp, if (selected) pal.accent else pal.border),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectTheme(mode) },
-                ) {
-                    Text(
-                        text = mode.label,
-                        color = if (selected) pal.accent else pal.text,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(color = pal.border)
-
-        ToggleRow(
-            title = "Shell Autónomo del Modelo",
-            subtitle = "El modelo puede ejecutar comandos en /system/bin/sh y analizar su salida (igual que Termux)",
-            checked = ui.shellEnabled,
-            onCheckedChange = onToggleShell,
-        )
-        ToggleRow(
-            title = "Acceso Web Autónomo (y comando `web` en Shell)",
-            subtitle = "El modelo puede buscar en internet o usar `web \"url\"` desde el shell",
-            checked = ui.webEnabled,
-            onCheckedChange = onToggleWeb,
-        )
-
-        // Política de confirmación para Shell y Web
-        Text("Confirmación al ejecutar Shell o Web", color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ToolApprovalPolicy.entries.forEach { policy ->
-                val selected = ui.toolApprovalPolicy == policy
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) pal.accent.copy(alpha = 0.2f) else pal.card,
-                    border = BorderStroke(1.dp, if (selected) pal.accent else pal.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectApprovalPolicy(policy) },
-                ) {
-                    Text(
-                        text = policy.label,
-                        color = if (selected) pal.accent else pal.text,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-        ToggleRow(
-            title = "Lectura automática por voz (TTS)",
-            subtitle = "Lee en voz alta la respuesta final al terminar",
-            checked = ui.autoTtsEnabled,
-            onCheckedChange = onToggleAutoTts,
-        )
-
-        HorizontalDivider(color = pal.border)
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = pal.card,
-            border = BorderStroke(1.dp, pal.border),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Procesamiento en segundo plano", color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (ui.batteryUnrestricted) {
-                        "Batería sin restricciones activa: el modelo sigue generando en segundo plano incluso al cambiar de app."
-                    } else {
-                        "Recomendado: desactiva el ahorro de batería para que Android no pause el CPU cuando salgas de la app."
-                    },
-                    color = pal.muted,
-                    fontSize = 12.sp,
-                )
-                if (!ui.batteryUnrestricted) {
-                    OutlinedButton(
-                        onClick = onRequestBatteryUnrestricted,
-                        border = BorderStroke(1.dp, pal.accent),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text("Permitir ejecución sin restricciones", color = pal.accent, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
-            Text("Cerrar", color = pal.accent)
-        }
-    }
-}
-
-@Composable
-private fun AssetsSheet(
-    ui: ChatUiState,
-    onPickModel: () -> Unit,
-    onPickGgufToPack: () -> Unit,
-    onLoadPack: (LocalAssetPack) -> Unit,
-    onDeletePack: (LocalAssetPack) -> Unit,
-    onClose: () -> Unit,
-) {
-    val pal = LocalMatrixPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Modelos y Asset Packs (.pak 4KB)", color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = "Carpeta directa (sin FUSE): ${ui.assetPackDirPath}",
-            color = pal.muted,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Button(
-                onClick = onPickModel,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accentStrong),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("Abrir .pak/.gguf", color = Color.White, fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = onPickGgufToPack,
-                modifier = Modifier.weight(1f),
-                border = BorderStroke(1.dp, pal.accent),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("Crear .pak 4KB", color = pal.accent, fontSize = 12.sp)
-            }
-        }
-
-        if (ui.assetPacks.isEmpty()) {
-            Text(
-                text = "Aún no hay Asset Packs creados en esta carpeta. En Android 11+ o equipos de 3–4 GB RAM, 'Crear .pak 4KB' evita la capa FUSE y acelera el mmap Zero-Copy.",
-                color = pal.muted,
-                fontSize = 12.5.sp,
-            )
-        } else {
-            ui.assetPacks.forEach { pack ->
-                val mb = pack.sizeBytes / (1024 * 1024)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = pal.card,
-                    border = BorderStroke(1.dp, pal.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onLoadPack(pack) },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pack.file.name,
-                                color = pal.text,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "$mb MB · Asset Pack 4KB Directo",
-                                color = pal.muted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        IconButton(onClick = { onDeletePack(pack) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar", tint = pal.error)
-                        }
-                    }
-                }
-            }
-        }
-
-        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
-            Text("Cerrar", color = pal.accent)
-        }
-    }
-}
-
-@Composable
-private fun ToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val pal = LocalMatrixPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = pal.muted, fontSize = 11.5.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = pal.accentStrong),
-        )
-    }
-}
-
-@Composable
-private fun SettingSlider(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit,
-) {
-    val pal = LocalMatrixPalette.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(label, color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(valueText, color = pal.accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = pal.accent,
-                activeTrackColor = pal.accentStrong,
-                inactiveTrackColor = pal.border,
-            ),
-        )
-    }
-}
