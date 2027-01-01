@@ -110,6 +110,21 @@ ProcMemMb readProcMemMb() {
     return m;
 }
 
+struct BatchParams {
+    int32_t n_batch = 512;
+    int32_t n_ubatch = 512;
+};
+
+// Evita que presets antiguos o valores conservadores (ubatch=64/128) multipliquen
+// lecturas de pesos en prefill. Coste extra en ANON: ~10-35 MB de buffer de computo.
+BatchParams effectiveBatchParams(const EngineConfig& cfg) {
+    const ProcMemMb mem = readProcMemMb();
+    const int32_t min_ubatch = (mem.total_mb >= 6000) ? 512 : 256;
+    const int32_t ubatch = std::clamp(std::max(cfg.n_ubatch, min_ubatch), 64, 1024);
+    const int32_t batch = std::clamp(std::max(cfg.n_batch, ubatch), ubatch, 1024);
+    return BatchParams{batch, ubatch};
+}
+
 std::string sanitizeTag(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
@@ -205,6 +220,43 @@ bool endsWith(const std::string& s, const char* suffix) {
     return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
 }
 
+bool hasValidMrpkFiles(const std::string& dir, const std::string& key) {
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return false;
+    const std::string prefix = key + "_";
+    bool found_non_empty = false;
+    while (struct dirent* ent = ::readdir(d)) {
+        const std::string name = ent->d_name;
+        if (name.rfind(prefix, 0) != 0 || !endsWith(name, ".mrpk")) continue;
+        const std::string full = dir + "/" + name;
+        struct stat st{};
+        if (::stat(full.c_str(), &st) == 0 && st.st_size > 0) {
+            found_non_empty = true;
+            break;
+        }
+    }
+    ::closedir(d);
+    return found_non_empty;
+}
+
+void logRepackDiagFile(const std::string& dir) {
+    if (dir.empty()) return;
+    const std::string diag_path = dir + "/last_repack.txt";
+    FILE* f = std::fopen(diag_path.c_str(), "r");
+    if (!f) return;
+    char line[256];
+    while (std::fgets(line, sizeof(line), f)) {
+        size_t len = std::strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len > 0) {
+            MLOGI("RepackDiag: %s", line);
+        }
+    }
+    std::fclose(f);
+}
+
 void cleanupRepackTmpFiles(const std::string& dir, const std::string& key) {
     DIR* d = ::opendir(dir.c_str());
     if (!d) return;
@@ -240,7 +292,7 @@ std::vector<std::string> commitAndListMrpk(const std::string& dir, const std::st
 
     if (write_ok) {
         for (const auto& tmp : tmps) {
-            const std::string fin = tmp.substr(0, tmp.size() - 4); // quita ".tmp"
+            const std::string fin = tmp.substr(0, tmp.size() - 4);
             int fd = ::open(tmp.c_str(), O_RDONLY);
             if (fd >= 0) {
                 ::fsync(fd);
@@ -638,12 +690,13 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         ? std::min(config_.threads_override, topology_.total_cores)
         : topology_.recommended_gen_threads;
     const int32_t batch_t = std::max(gen_t, topology_.recommended_batch_threads);
+    const BatchParams bp = effectiveBatchParams(config_);
 
     auto initWith = [&](ggml_type kv_t, llama_flash_attn_type fa_t) -> llama_context* {
         llama_context_params cparams = llama_context_default_params();
         cparams.n_ctx = static_cast<uint32_t>(config_.n_ctx);
-        cparams.n_batch = static_cast<uint32_t>(config_.n_batch);
-        cparams.n_ubatch = static_cast<uint32_t>(config_.n_ubatch);
+        cparams.n_batch = static_cast<uint32_t>(bp.n_batch);
+        cparams.n_ubatch = static_cast<uint32_t>(bp.n_ubatch);
         cparams.n_seq_max = 1;
         cparams.n_threads = gen_t;
         cparams.n_threads_batch = batch_t;
@@ -663,10 +716,15 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         ? LLAMA_FLASH_ATTN_TYPE_ENABLED
         : LLAMA_FLASH_ATTN_TYPE_DISABLED;
 
+    const char* active_kv_label = config_.kv_type.c_str();
+    int active_fa_flag = config_.flash_attn ? 1 : 0;
+
     ctx_ = initWith(req_kv, req_fa);
     if (ctx_ == nullptr && (req_kv != GGML_TYPE_F16 || req_fa != LLAMA_FLASH_ATTN_TYPE_AUTO)) {
         MLOGE("Contexto con KV %s fallo; reintentando con KV F16 + flash_attn AUTO...", config_.kv_type.c_str());
         ctx_ = initWith(GGML_TYPE_F16, LLAMA_FLASH_ATTN_TYPE_AUTO);
+        active_kv_label = "f16(fallback)";
+        active_fa_flag = 2; // auto
     }
     if (ctx_ == nullptr) {
         if (out_err) *out_err = "llama_init_from_model fallo (RAM insuficiente para este contexto)";
@@ -688,8 +746,9 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
                     tp_gen.cpumask[i] = ((topology_.gen_cpu_mask >> i) & 1ULL) != 0;
                 }
             }
+            // Spin-wait mas activo en prefill (TTFT) para reducir latencia de barreras entre capas.
             auto tp_batch = ggml_threadpool_params_default(batch_t);
-            tp_batch.poll = 50;
+            tp_batch.poll = 100;
             if (config_.threads_override == 0 && topology_.batch_cpu_mask != 0) {
                 for (int i = 0; i < 64 && i < GGML_MAX_N_THREADS; ++i) {
                     tp_batch.cpumask[i] = ((topology_.batch_cpu_mask >> i) & 1ULL) != 0;
@@ -703,9 +762,9 @@ bool MatrixEngine::ensureContextLocked(std::string* out_err) {
         }
     }
     kv_tokens_.clear();
-    MLOGI("Contexto listo: ctx=%d ubatch=%d gen_t=%d batch_t=%d repack=%d kv=%s",
-          config_.n_ctx, config_.n_ubatch, gen_t, batch_t,
-          config_.repack_weights ? 1 : 0, config_.kv_type.c_str());
+    MLOGI("Contexto listo: ctx=%d batch=%d ubatch=%d gen_t=%d batch_t=%d poll_b=100 repack=%d kv=%s fa=%d",
+          config_.n_ctx, bp.n_batch, bp.n_ubatch, gen_t, batch_t,
+          config_.repack_weights ? 1 : 0, active_kv_label, active_fa_flag);
     return true;
 }
 #endif
@@ -768,7 +827,14 @@ bool MatrixEngine::loadFromFd(
             repack_key = buildRepackCacheKey(use_fd, p.data_offset, p.data_size);
             const std::string ok_path = repack_dir + "/" + repack_key + ".ok";
             struct stat st_ok{};
-            repack_cache_hit = (::stat(ok_path.c_str(), &st_ok) == 0);
+            const bool ok_exists = (::stat(ok_path.c_str(), &st_ok) == 0);
+            if (ok_exists && hasValidMrpkFiles(repack_dir, repack_key)) {
+                repack_cache_hit = true;
+            } else if (ok_exists) {
+                // Marcador .ok huerfano o archivos .mrpk vacios: invalida para re-hornear en vez de caer a malloc.
+                ::unlink(ok_path.c_str());
+                MLOGE("RepackCache .ok invalido/huerfano para key=%s; se re-horneara", repack_key.c_str());
+            }
 
             const uint64_t free_bytes = readFreeDiskBytes(repack_dir);
             const uint64_t need_bytes = p.data_size + (512ULL * 1024ULL * 1024ULL);
@@ -869,6 +935,13 @@ bool MatrixEngine::loadFromFd(
         MLOGI("RepackCache %s buffers=%zu",
               m != nullptr ? (repack_cache_hit ? "HIT-OK" : "BAKE-OK") : "ABORTED",
               g_active_mrpk_paths.size());
+        logRepackDiagFile(repack_dir);
+#ifdef POSIX_FADV_DONTNEED
+        // Tras hornear .mrpk, libera el .pak fuente del PageCache para evitar doble cache.
+        if (m != nullptr && !repack_cache_hit && !g_active_mrpk_paths.empty()) {
+            ::posix_fadvise(use_fd, static_cast<off_t>(p.data_offset), static_cast<off_t>(p.data_size), POSIX_FADV_DONTNEED);
+        }
+#endif
     }
 
     if (u_load0.ok && u_load1.ok) {
@@ -975,8 +1048,9 @@ void MatrixEngine::setHistory(const std::vector<std::pair<std::string, std::stri
 }
 
 bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbacks& cb) {
+    // Prioridad normal durante prefill para acelerar el ramp-up del governor EAS (mejor TTFT).
 #ifdef __ANDROID__
-    ::setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 5);
+    ::setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 0);
 #endif
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -1079,7 +1153,8 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
     }
     cached_tokens = static_cast<int32_t>(common);
 
-    const int32_t chunk_sz = std::max(1, config_.n_ubatch);
+    const BatchParams bp = effectiveBatchParams(config_);
+    const int32_t chunk_sz = std::max(1, bp.n_batch);
     bool decode_ok = true;
     const ProcUsage u_prefill0 = readProcessUsage();
     const auto t_prefill = std::chrono::steady_clock::now();
@@ -1115,12 +1190,17 @@ bool MatrixEngine::generateStream(const std::string& prompt, const StreamCallbac
         const int64_t ds = u_prefill1.stime_ms - u_prefill0.stime_ms;
         const double cores_avg = static_cast<double>(du + ds) / prefill_ms;
         const int32_t new_p = std::max(0, n_tok - cached_tokens);
-        MLOGI("PREFILL: %d tok (cache=%d) wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f repack=%d",
+        MLOGI("PREFILL: %d tok (cache=%d) wall=%.0fms tps=%.2f majflt=%" PRId64 " minflt=%" PRId64 " cpu=%" PRId64 "ms sys=%" PRId64 "ms cores_avg=%.2f ubatch=%d repack=%d",
               new_p, cached_tokens, prefill_ms, new_p * 1000.0 / prefill_ms,
               u_prefill1.majflt - u_prefill0.majflt,
               u_prefill1.minflt - u_prefill0.minflt,
-              du, ds, cores_avg, config_.repack_weights ? 1 : 0);
+              du, ds, cores_avg, bp.n_ubatch, config_.repack_weights ? 1 : 0);
     }
+
+    // Baja prioridad durante decode largo para mantener fluida la UI Android.
+#ifdef __ANDROID__
+    ::setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 5);
+#endif
 
     ProcUsage u_gen0;
     if (decode_ok && !cancel_flag_.load(std::memory_order_acquire)) {
