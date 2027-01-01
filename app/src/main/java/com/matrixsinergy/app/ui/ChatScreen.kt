@@ -1,8 +1,10 @@
 package com.matrixsinergy.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -147,27 +149,56 @@ fun ChatScreen(
     var monitorExpanded by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    var followStream by remember { mutableStateOf(true) }
 
     val isAtBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = info.totalItemsCount
-            total == 0 || lastVisible >= total - 2
+            if (total == 0) {
+                true
+            } else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                lastVisible.index >= total - 1 &&
+                    (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 72
+            }
         }
     }
 
     val lastMsg = ui.messages.lastOrNull()
     val streamingLen = (lastMsg?.content?.length ?: 0) + (lastMsg?.thinking?.length ?: 0)
+    val streamingProgress = if (ui.isGenerating) lastMsg?.liveProgress.orEmpty() else ""
+    val isStreamingThinking = ui.isGenerating &&
+        lastMsg?.isStreaming == true &&
+        lastMsg.thinking.isNotEmpty() &&
+        lastMsg.content.isEmpty()
+
+    // Re-activa el seguimiento automático al iniciar una nueva generación.
+    LaunchedEffect(ui.isGenerating) {
+        if (ui.isGenerating) {
+            followStream = true
+        }
+    }
+
+    // Si el usuario hace scroll manual hacia arriba, suelta el seguimiento automático.
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress && !isAtBottom) {
+            followStream = false
+        } else if (!listState.isScrollInProgress && isAtBottom) {
+            followStream = true
+        }
+    }
+
+    val bottomAnchorIndex = ui.messages.size
 
     LaunchedEffect(ui.messages.size) {
-        if (ui.messages.isNotEmpty() && isAtBottom && !listState.isScrollInProgress) {
-            listState.scrollToItem(ui.messages.lastIndex)
+        if (ui.messages.isNotEmpty() && followStream && !listState.isScrollInProgress) {
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
     LaunchedEffect(streamingLen) {
-        if (ui.isGenerating && ui.messages.isNotEmpty() && isAtBottom && !listState.isScrollInProgress) {
-            listState.scrollToItem(ui.messages.lastIndex)
+        if (ui.isGenerating && ui.messages.isNotEmpty() && followStream && !listState.isScrollInProgress) {
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
 
@@ -247,10 +278,22 @@ fun ChatScreen(
                     isSpeaking = ui.isSpeaking,
                     onStopSpeaking = { vm.stopSpeaking() },
                     isGenerating = ui.isGenerating,
+                    isThinking = isStreamingThinking,
+                    streamingProgress = streamingProgress,
+                    showFollowButton = ui.isGenerating && !followStream && ui.messages.isNotEmpty(),
+                    onJumpToBottom = {
+                        followStream = true
+                        scope.launch {
+                            if (ui.messages.isNotEmpty()) {
+                                listState.animateScrollToItem(bottomAnchorIndex)
+                            }
+                        }
+                    },
                     busyLoading = ui.isLoadingModel || ui.isPackingAsset,
                     onSend = {
                         val txt = input.trim()
                         if (txt.isNotEmpty() || ui.pendingAttachments.isNotEmpty()) {
+                            followStream = true
                             vm.sendPrompt(txt)
                             input = ""
                         }
@@ -310,12 +353,15 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            item(key = "stream_bottom_anchor") {
+                                Spacer(Modifier.height(2.dp))
+                            }
                         }
                     }
                 }
 
                 AnimatedVisibility(
-                    visible = !isAtBottom && ui.messages.isNotEmpty(),
+                    visible = !isAtBottom && ui.messages.isNotEmpty() && !ui.isGenerating,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
@@ -324,9 +370,10 @@ fun ChatScreen(
                 ) {
                     SmallFloatingActionButton(
                         onClick = {
+                            followStream = true
                             scope.launch {
                                 if (ui.messages.isNotEmpty()) {
-                                    listState.animateScrollToItem(ui.messages.lastIndex)
+                                    listState.animateScrollToItem(bottomAnchorIndex)
                                 }
                             }
                         },
@@ -1384,6 +1431,10 @@ private fun InputDock(
     isSpeaking: Boolean,
     onStopSpeaking: () -> Unit,
     isGenerating: Boolean,
+    isThinking: Boolean,
+    streamingProgress: String,
+    showFollowButton: Boolean,
+    onJumpToBottom: () -> Unit,
     busyLoading: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -1393,12 +1444,104 @@ private fun InputDock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.bg)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .background(pal.bg),
     ) {
+        HorizontalDivider(thickness = 1.dp, color = pal.border.copy(alpha = 0.7f))
+
+        AnimatedVisibility(
+            visible = isGenerating,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            val statusColor = if (isThinking) pal.amber else pal.accent
+            val statusLabel = if (isThinking) "Razonando en vivo..." else "Generando..."
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(pal.surface.copy(alpha = 0.96f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Text(
+                        text = statusLabel,
+                        color = statusColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (streamingProgress.isNotEmpty()) {
+                        Text(
+                            text = streamingProgress,
+                            color = pal.muted,
+                            fontSize = 11.sp,
+                            fontFamily = MatrixMonoFont,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (showFollowButton) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = statusColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onJumpToBottom() },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = "Seguir avance",
+                                    tint = statusColor,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Seguir",
+                                    color = statusColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = statusColor,
+                    trackColor = statusColor.copy(alpha = 0.16f),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
         if (isSpeaking) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1555,6 +1698,7 @@ private fun InputDock(
                     }
                 }
             }
+        }
         }
     }
 }
