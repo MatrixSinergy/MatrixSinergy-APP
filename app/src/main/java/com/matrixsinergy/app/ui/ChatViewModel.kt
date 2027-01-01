@@ -62,6 +62,11 @@ data class ChatMessage(
     val shellLines: List<ShellOutputLine> = emptyList(),
 )
 
+data class SavedChatPreview(
+    val summary: SavedChatSummary,
+    val messages: List<ChatMessage>,
+)
+
 data class ChatUiState(
     val themeMode: AppThemeMode = AppThemeMode.MATRIX,
     val topology: String = "Inicializando motor Asset ARM64...",
@@ -76,6 +81,8 @@ data class ChatUiState(
     val autoTtsEnabled: Boolean = false,
     val isSpeaking: Boolean = false,
     val settings: EngineSettings = EngineHolder.settingsFlow.value,
+    val loadedKvType: String = EngineHolder.settingsFlow.value.kvType,
+    val loadedThreadsOverride: Int = EngineHolder.settingsFlow.value.threadsOverride,
     val multiAgentRoles: List<AgentRoleConfig> = EngineHolder.multiAgentRolesFlow.value,
     val activeModel: ModelDescriptor? = EngineHolder.activeModelFlow.value,
     val engineState: EngineState = EngineHolder.engineStateFlow.value,
@@ -90,6 +97,7 @@ data class ChatUiState(
     val assetPacks: List<LocalAssetPack> = emptyList(),
     val assetPackDirPath: String = "",
     val savedChats: List<SavedChatSummary> = emptyList(),
+    val viewingSavedChat: SavedChatPreview? = null,
     val isGenerating: Boolean = EngineHolder.isGeneratingFlow.value,
     val statusBanner: String = EngineHolder.statusBannerFlow.value,
 )
@@ -143,6 +151,8 @@ class ChatViewModel : ViewModel() {
                     autoTts = AppPrefs.isAutoTtsEnabled(ctx),
                     gpuProfile = AppPrefs.getGpuProfile(ctx),
                     repackTurbo = AppPrefs.isRepackTurboEnabled(ctx),
+                    kvType = AppPrefs.getKvType(ctx),
+                    threadsOverride = AppPrefs.getThreadsOverride(ctx),
                     agentMode = AppPrefs.getAgentMode(ctx),
                     roles = AppPrefs.getMultiAgentRoles(ctx),
                     gpuCrashReverted = EngineHolder.gpuCrashRevertedFlow.value,
@@ -163,6 +173,8 @@ class ChatViewModel : ViewModel() {
                 EngineHolder.settingsFlow.value.copy(
                     gpuProfile = data.gpuProfile,
                     repackWeights = data.repackTurbo,
+                    kvType = data.kvType,
+                    threadsOverride = data.threadsOverride,
                     agentMode = data.agentMode,
                 )
             } else {
@@ -173,6 +185,8 @@ class ChatViewModel : ViewModel() {
                     nUbatch = data.autoPreset.nUbatch,
                     gpuProfile = data.gpuProfile,
                     repackWeights = data.repackTurbo,
+                    kvType = data.kvType,
+                    threadsOverride = data.threadsOverride,
                     agentMode = data.agentMode,
                 )
             }
@@ -302,6 +316,40 @@ class ChatViewModel : ViewModel() {
         val ctx = appContext ?: return
         AppPrefs.setRepackTurboEnabled(ctx, enabled)
         updateSettings { it.copy(repackWeights = enabled) }
+    }
+
+    fun setKvType(kvType: String) {
+        val ctx = appContext ?: return
+        AppPrefs.setKvType(ctx, kvType)
+        updateSettings { it.copy(kvType = kvType) }
+    }
+
+    fun setThreadsOverride(threads: Int) {
+        val ctx = appContext ?: return
+        val maxCores = _uiState.value.telemetry.cpuCores.coerceAtLeast(1)
+        val clamped = if (threads <= 0) 0 else threads.coerceIn(1, maxCores)
+        AppPrefs.setThreadsOverride(ctx, clamped)
+        updateSettings { it.copy(threadsOverride = clamped) }
+    }
+
+    fun resetEngineSettings() {
+        val ctx = appContext
+        val autoPreset = if (_uiState.value.telemetry.sysTotalMb <= 4400) PerfPreset.CTX_2K else PerfPreset.CTX_4K
+        val currentMode = _uiState.value.settings.agentMode
+        val defaults = EngineSettings(
+            preset = autoPreset,
+            nCtx = autoPreset.nCtx,
+            nBatch = autoPreset.nBatch,
+            nUbatch = autoPreset.nUbatch,
+            agentMode = currentMode,
+        )
+        if (ctx != null) {
+            AppPrefs.setGpuProfile(ctx, defaults.gpuProfile)
+            AppPrefs.setRepackTurboEnabled(ctx, defaults.repackWeights)
+            AppPrefs.setKvType(ctx, defaults.kvType)
+            AppPrefs.setThreadsOverride(ctx, defaults.threadsOverride)
+        }
+        updateSettings { defaults }
     }
 
     fun setAgentMode(mode: AgentMode) {
@@ -541,7 +589,8 @@ class ChatViewModel : ViewModel() {
                 else -> "GGUF SAF"
             }
             val accelTag = if (desc.gpuLayers > 0) "GPU (${desc.gpuLayers}L)" else "CPU ARM64"
-            val banner = "$fmtTag · $accelTag · KV q4_0 · ctx ${desc.nCtx}/${desc.trainCtx}"
+            val currentSettings = _uiState.value.settings
+            val banner = "$fmtTag · $accelTag · KV ${currentSettings.kvType} · ctx ${desc.nCtx}/${desc.trainCtx}"
             service?.touchActivity("${desc.displayName} · $accelTag · ctx ${desc.nCtx}")
             val chats = withContext(Dispatchers.IO) { ChatRepository.listChats(context) }
             EngineHolder.activeModelFlow.value = desc
@@ -553,12 +602,15 @@ class ChatViewModel : ViewModel() {
                     isLoadingModel = false,
                     loadProgress = 1f,
                     loadStage = "",
+                    loadedKvType = currentSettings.kvType,
+                    loadedThreadsOverride = currentSettings.threadsOverride,
                     savedChats = chats,
                     topology = eng.getTopologySummary(),
                 )
             }
             refreshSystemStatus()
         }.onFailure { err ->
+            EngineHolder.activeModelFlow.value = null
             EngineHolder.engineStateFlow.value = eng.getState()
             EngineHolder.statusBannerFlow.value = "Error al montar: ${err.message}"
             _uiState.update {
@@ -702,7 +754,68 @@ class ChatViewModel : ViewModel() {
             }
         }
         EngineHolder.messagesFlow.value = emptyList()
-        _uiState.update { it.copy(pendingAttachments = emptyList()) }
+        _uiState.update { it.copy(pendingAttachments = emptyList(), viewingSavedChat = null) }
+    }
+
+    fun openSavedChatPreview(chat: SavedChatSummary) {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            val msgs = withContext(Dispatchers.IO) {
+                ChatRepository.loadChatByKey(ctx, chat.modelKey)
+            }
+            _uiState.update {
+                it.copy(viewingSavedChat = SavedChatPreview(summary = chat, messages = msgs))
+            }
+        }
+    }
+
+    fun closeSavedChatPreview() {
+        _uiState.update { it.copy(viewingSavedChat = null) }
+    }
+
+    fun deleteSavedChat(chat: SavedChatSummary) {
+        val ctx = appContext ?: return
+        val activeName = _uiState.value.activeModel?.displayName
+        val matchesActive = activeName != null &&
+            ChatRepository.keyForModel(activeName) == chat.modelKey
+        if (matchesActive) {
+            stopGeneration()
+            stopSpeaking()
+            EngineHolder.messagesFlow.value = emptyList()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (matchesActive) {
+                engineOrNull()?.clearHistory()
+            }
+            ChatRepository.deleteChatByKey(ctx, chat.modelKey)
+            val chats = ChatRepository.listChats(ctx)
+            _uiState.update { cur ->
+                cur.copy(
+                    savedChats = chats,
+                    viewingSavedChat = cur.viewingSavedChat?.takeIf { it.summary.modelKey != chat.modelKey },
+                )
+            }
+        }
+    }
+
+    fun deleteAllSavedChats() {
+        val ctx = appContext ?: return
+        if (_uiState.value.activeModel != null) {
+            stopGeneration()
+            stopSpeaking()
+            EngineHolder.messagesFlow.value = emptyList()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            engineOrNull()?.clearHistory()
+            ChatRepository.deleteAllChats(ctx)
+            val chats = ChatRepository.listChats(ctx)
+            _uiState.update { cur ->
+                cur.copy(
+                    savedChats = chats,
+                    viewingSavedChat = null,
+                )
+            }
+        }
     }
 
     fun stopGeneration() {
@@ -759,6 +872,8 @@ class ChatViewModel : ViewModel() {
         val autoTts: Boolean,
         val gpuProfile: GpuProfile,
         val repackTurbo: Boolean,
+        val kvType: String,
+        val threadsOverride: Int,
         val agentMode: AgentMode,
         val roles: List<AgentRoleConfig>,
         val gpuCrashReverted: Boolean,
